@@ -426,8 +426,14 @@ const profilePage = `
           headers: { 'Authorization': 'Bearer ' + token }
         });
 
+        if (response.status === 401) {
+          logout();
+          return;
+        }
+
         if (!response.ok) {
-          throw new Error('Session expired');
+          const failure = await response.json().catch(() => ({}));
+          throw new Error(failure.error || 'Could not load profile (' + response.status + ')');
         }
 
         const data = await response.json();
@@ -442,10 +448,9 @@ const profilePage = `
         loadingDiv.classList.add('hidden');
         profileDiv.classList.remove('hidden');
       } catch (err) {
-        localStorage.removeItem('access_token');
-        localStorage.removeItem('refresh_token');
-        localStorage.removeItem('user');
-        window.location.href = '/auth/login';
+        loadingDiv.classList.add('hidden');
+        errorDiv.textContent = err.message;
+        errorDiv.classList.remove('hidden');
       }
     }
 

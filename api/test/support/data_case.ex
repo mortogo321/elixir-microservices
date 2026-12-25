@@ -1,37 +1,21 @@
 defmodule Api.DataCase do
   @moduledoc """
-  This module defines the setup for tests requiring
-  access to the application's data layer.
+  Runs each test in a database transaction that is rolled back afterwards.
+
+  Never use it with `async: true`. The ids of the users are fixed, so transactions that run
+  at the same time wait for each other, up to a deadlock.
   """
 
   use ExUnit.CaseTemplate
 
-  using do
-    quote do
-      alias Api.Repo
+  alias Ecto.Adapters.SQL.Sandbox
 
-      import Ecto
-      import Ecto.Changeset
-      import Ecto.Query
-      import Api.DataCase
-    end
+  setup do
+    setup_sandbox()
   end
 
-  setup tags do
-    Api.DataCase.setup_sandbox(tags)
-    :ok
-  end
-
-  def setup_sandbox(tags) do
-    pid = Ecto.Adapters.SQL.Sandbox.start_owner!(Api.Repo, shared: not tags[:async])
-    on_exit(fn -> Ecto.Adapters.SQL.Sandbox.stop_owner(pid) end)
-  end
-
-  def errors_on(changeset) do
-    Ecto.Changeset.traverse_errors(changeset, fn {message, opts} ->
-      Regex.replace(~r"%{(\w+)}", message, fn _, key ->
-        opts |> Keyword.get(String.to_existing_atom(key), key) |> to_string()
-      end)
-    end)
+  def setup_sandbox do
+    pid = Sandbox.start_owner!(Api.Repo, shared: true)
+    on_exit(fn -> Sandbox.stop_owner(pid) end)
   end
 end

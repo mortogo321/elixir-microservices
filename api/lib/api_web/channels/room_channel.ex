@@ -3,20 +3,7 @@ defmodule ApiWeb.RoomChannel do
   use ApiWeb, :channel
 
   @impl true
-  def join("room:lobby", _payload, socket) do
-    send(self(), :after_join)
-    {:ok, socket}
-  end
-
-  def join("room:" <> _room_id, _payload, socket) do
-    {:ok, socket}
-  end
-
-  @impl true
-  def handle_info(:after_join, socket) do
-    push(socket, "presence_state", %{})
-    {:noreply, socket}
-  end
+  def join("room:" <> _name, _payload, socket), do: {:ok, socket}
 
   @impl true
   def handle_in("shout", payload, socket) do

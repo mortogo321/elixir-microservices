@@ -1,130 +1,109 @@
 # Elixir Microservices Demo
 
-[![CI/CD Pipeline](https://github.com/mortogo321/elixir-microservices/actions/workflows/ci.yml/badge.svg)](https://github.com/mortogo321/elixir-microservices/actions/workflows/ci.yml)
+[![CI](https://github.com/mortogo321/elixir-microservices/actions/workflows/ci.yml/badge.svg)](https://github.com/mortogo321/elixir-microservices/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Elixir 1.20](https://img.shields.io/badge/Elixir-1.20-purple.svg)](https://elixir-lang.org)
 [![Phoenix 1.8](https://img.shields.io/badge/Phoenix-1.8-orange.svg)](https://phoenixframework.org)
-[![Bun 1.4.2](https://img.shields.io/badge/Bun-1.4.2-black.svg)](https://bun.sh)
+[![Bun 1.5](https://img.shields.io/badge/Bun-1.5-black.svg)](https://bun.sh)
 
-Event-driven microservices with Elixir, Phoenix, gRPC, RabbitMQ, and Bun.
+Event-driven microservices with Elixir, Phoenix, gRPC, RabbitMQ and Bun.
 
 ## Architecture
 
 ```
 ┌─────────────┐      ┌─────────────┐      ┌─────────────┐
 │     Web     │─────▶│     API     │─────▶│    Auth     │
-│  Bun:3000   │ HTTP │ Phoenix:4000│ gRPC │ Elixir:50051│
-└─────────────┘      └─────────────┘      └──────┬──────┘
-                             │                     │
-                             ▼                     ▼
-                      ┌─────────────┐       ┌─────────────┐
-                      │  PostgreSQL │       │  RabbitMQ   │
-                      │    :5432    │       │    :5672    │
-                      └─────────────┘       └──────┬──────┘
-                                                   │
-                                                   ▼
-                                            ┌─────────────┐
-                                            │    Alert    │
-                                            │   Consumer  │
-                                            └──────┬──────┘
-                                                   │
-                                                   ▼
-                                            ┌─────────────┐
-                                            │   Mailpit   │
-                                            │    :8025    │
-                                            └─────────────┘
+│  Bun :3000  │ HTTP │Phoenix :4000│ gRPC │   :50051    │
+└─────────────┘      └──────┬──────┘      └──┬───────┬──┘
+                            │                │       │ user.signup
+                            ▼                ▼       ▼
+                     ┌─────────────────────────┐ ┌───────────┐
+                     │       PostgreSQL        │ │ RabbitMQ  │
+                     │ one database per service│ │           │
+                     └─────────────────────────┘ └─────┬─────┘
+                                                       ▼
+                                                 ┌───────────┐      ┌───────────┐
+                                                 │   Alert   │─────▶│  Mailpit  │
+                                                 │ consumer  │ SMTP │   :8025   │
+                                                 └───────────┘      └───────────┘
 ```
 
-## Services
+| Service | What it does |
+|---------|--------------|
+| `web` | Gateway in front of the API, with register, login and profile pages (Elysia) |
+| `api` | REST API and WebSocket channels for messages (Phoenix) |
+| `auth` | Owns the accounts and passwords, issues and checks the JWTs (gRPC server) |
+| `alert` | Sends the welcome mail for every `user.signup` event (AMQP consumer) |
+| `shared` | Small Elixir library that the services depend on |
 
-| Service | Port | Description |
-|---------|------|-------------|
-| Web | 3000 | Bun/Elysia gateway + auth UI |
-| API | 4000 | Phoenix REST API (OpenAPI/Swagger) |
-| Auth | 50051 | gRPC authentication (grpc_server 1.x stream API) |
-| Alert | - | RabbitMQ consumer (emails via Swoosh) |
-| PostgreSQL | 5432 | Database (pg 17) |
-| RabbitMQ | 5672, 15672 | Message broker (4.3) |
-| Mailpit | 8025, 1025 | Email testing |
+- **Only auth stores passwords and e-mail addresses.** The API asks it to check every token, and
+  keeps no more than the id and name of its users.
+- **Failures stay contained.** Without auth the API answers 503 and recovers by itself; without
+  RabbitMQ a sign-up still succeeds.
+- **A broken mail server loses no mail.** Alert retries with a growing delay, then moves the event
+  to a dead-letter queue.
 
-## Quick Start
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) explains the flows in detail.
+
+## Quick start
+
+Needs Docker with Compose, and `make`.
 
 ```bash
-cd docker
-docker compose -f compose.development.yml up --build
+make dev      # the first start compiles everything, which takes a few minutes
 ```
 
-Production (requires env: `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB`,
-`SECRET_KEY_BASE`, `GUARDIAN_SECRET_KEY`, `JWT_SECRET_KEY`):
+| | |
+|---|---|
+| Web | http://localhost:3000 |
+| Swagger UI of the API | http://localhost:4000/swaggerui |
+| Swagger UI of the gateway | http://localhost:3000/swagger |
+| Phoenix LiveDashboard | http://localhost:4000/dev/dashboard |
+| Mailpit | http://localhost:8025 |
+| RabbitMQ | http://localhost:15672 (guest / guest) |
+
+Sign in as `demo@example.com` with `password123`, or register and read the welcome mail in Mailpit.
+
+To run the release images instead, with secrets generated into `docker/.env`:
 
 ```bash
-cd docker
-docker compose -f compose.production.yml up --build -d
+make dev-down # both stacks use the same ports
+make prod
+make smoke    # follows one sign-up through all services
 ```
 
-## URLs
+Coming from an older checkout? PostgreSQL 19 does not open a version 17 volume.
+`docker compose -f docker/compose.development.yml down -v` deletes the old one, including its data.
 
-- Web: http://localhost:3000
-- API Docs: http://localhost:4000/swaggerui
-- API Health: http://localhost:4000/api/health
-- RabbitMQ: http://localhost:15672 (guest/guest)
-- Mailpit: http://localhost:8025
-
-## Project Structure
-
-```
-├── api/          # Phoenix REST API (client of auth gRPC)
-├── auth/         # gRPC auth service (grpc_server 1.x)
-├── alert/        # RabbitMQ consumer (Swoosh emails)
-├── web/          # Bun/Elysia gateway + auth UI
-├── shared/       # Shared Elixir library
-├── docker/       # Docker + Compose configs
-├── docs/         # API / architecture / dev guides
-└── scripts/      # Dev scripts
-```
-
-## Quality
+## Development
 
 ```bash
-make lint        # mix format --check + credo --strict (×4) + biome + tsc
-make test        # mix test (api, 16 tests) + bun test (web, 2 tests)
-make format      # mix format + biome --write
+make setup    # dependencies of all services
+make lint     # formatting, compiler warnings, Credo, Biome, types
+make test     # needs PostgreSQL and RabbitMQ on localhost, see docs/DEVELOPMENT.md
 ```
 
-CI (`ci.yml`): changes detection → quality (format/credo/biome/typecheck) →
-tests (Postgres 17 service, coveralls, bun) → Docker builds (api/auth/alert/web)
-on `ubuntu-24.04` with Elixir 1.20/OTP 28 + Bun 1.4.2.
+CI runs the same commands, then builds the images, starts the production stack and runs the smoke
+test against it. The deploy job is a placeholder: no infrastructure is attached to this repository.
 
-## Scripts
-
-```bash
-./scripts/deps.sh      # Install dependencies
-./scripts/format.sh    # Format code
-./scripts/lint.sh      # Run Credo
-./scripts/check.sh     # Format + lint
-./scripts/test.sh      # Run tests
+```
+├── api/       # Phoenix REST API and channels
+├── auth/      # gRPC auth service
+├── alert/     # RabbitMQ consumer
+├── web/       # Bun gateway and pages
+├── shared/    # Shared Elixir library
+├── docker/    # Dockerfile of the Elixir services, Compose files
+├── docs/      # API, architecture, development, deployment
+└── scripts/   # Smoke test
 ```
 
-## Tech Stack
+## Documentation
 
-- Elixir 1.20, OTP 28, Phoenix 1.8.15, Ecto 3.14
-- gRPC 1.x split: `grpc` (client) + `grpc_server` (stream API) + Protobuf 0.17
-- RabbitMQ 4.3 (AMQP 4.2), PostgreSQL 17, Swoosh 1.28
-- Bun 1.4.2, Elysia 1.4.30, Biome 2.5.14, TypeScript 5.9 strict
-  (`noUncheckedIndexedAccess`; TS pinned at 5.9 — v7 has no verified Elysia build story)
-
-## Notes
-
-- **gRPC 1.0 migration**: the auth server was rewritten from the deprecated
-  struct-return API to the `GRPC.Stream.unary/map/run` pipeline; the client
-  supervisor child was dropped (1.x starts via its own OTP application).
-- **Postgres 0.22**: `postgrex ~> 0.21` resolves to 0.22.x (required by
-  Ecto 3.14/Decimal 3.x); the `live_dashboard` compile warning about
-  `Postgrex.Interval` is upstream — CI compiles deps before applying
-  `--warnings-as-errors` to project code.
-- **Cowlib advisory** (EEF-CVE-2026-43966): upstream, no fixed release yet;
-  HTTP transcoding is not enabled on the auth server.
+- [API reference](docs/API.md)
+- [Architecture](docs/ARCHITECTURE.md)
+- [Development](docs/DEVELOPMENT.md)
+- [Deployment](docs/DEPLOYMENT.md)
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MIT, see [LICENSE](LICENSE).

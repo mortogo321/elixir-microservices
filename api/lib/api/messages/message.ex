@@ -12,11 +12,13 @@ defmodule Api.Messages.Message do
     timestamps(type: :utc_datetime)
   end
 
+  # The author is set by the server, never cast from the request
   def changeset(message, attrs) do
     message
-    |> cast(attrs, [:content, :user_id])
-    |> validate_required([:content, :user_id])
-    |> validate_length(:content, min: 1, max: 1000)
-    |> foreign_key_constraint(:user_id)
+    |> cast(attrs, [:content])
+    |> validate_required([:content])
+    |> validate_length(:content, max: 1000)
+    # Postgres cannot store it
+    |> validate_format(:content, ~r/\A[^\0]*\z/, message: "must not contain a NUL byte")
   end
 end

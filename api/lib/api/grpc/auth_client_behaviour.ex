@@ -1,19 +1,18 @@
 defmodule Api.Grpc.AuthClientBehaviour do
-  @callback register(String.t(), String.t(), String.t() | nil) ::
-              {:ok, map()} | {:error, any()}
+  @moduledoc "What the API asks of the auth service. The tests use a mock of it."
 
-  @callback login(String.t(), String.t()) ::
-              {:ok, map()} | {:error, any()}
+  @typedoc "The service could not be reached, or it failed to answer."
+  @type unavailable :: {:error, :auth_unavailable}
 
-  @callback validate_token(String.t()) ::
-              {:ok, map()} | {:error, any()}
+  @callback register(email :: String.t(), password :: String.t(), name :: String.t() | nil) ::
+              {:ok, Auth.AuthResponse.t()} | unavailable()
 
-  @callback refresh_token(String.t()) ::
-              {:ok, map()} | {:error, any()}
+  @callback login(email :: String.t(), password :: String.t()) ::
+              {:ok, Auth.AuthResponse.t()} | unavailable()
 
-  @callback get_user(String.t()) ::
-              {:ok, map()} | {:error, any()}
+  @callback refresh_token(refresh_token :: String.t()) ::
+              {:ok, Auth.AuthResponse.t()} | unavailable()
 
-  @callback get_user_by_email(String.t()) ::
-              {:ok, map()} | {:error, any()}
+  @callback validate_token(access_token :: String.t()) ::
+              {:ok, Auth.ValidateTokenResponse.t()} | unavailable()
 end

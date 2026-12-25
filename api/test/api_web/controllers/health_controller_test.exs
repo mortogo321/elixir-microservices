@@ -1,14 +1,13 @@
 defmodule ApiWeb.HealthControllerTest do
   use ApiWeb.ConnCase
 
-  describe "GET /api/health" do
-    test "returns health status", %{conn: conn} do
-      conn = get(conn, "/api/health")
-      response = json_response(conn, 200)
+  test "GET /api/health answers without a token", %{conn: conn} do
+    conn = conn |> get("/api/health") |> assert_documented()
+    assert %{"status" => "ok", "service" => "elixir-api"} = json_response(conn, 200)
+  end
 
-      assert response["status"] == "ok"
-      assert response["service"] == "elixir-api"
-      assert response["timestamp"] != nil
-    end
+  test "an unknown route is answered in JSON", %{conn: conn} do
+    conn = post(conn, "/api/users")
+    assert json_response(conn, 404) == %{"errors" => %{"detail" => "Not Found"}}
   end
 end

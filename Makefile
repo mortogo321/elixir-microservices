@@ -1,142 +1,89 @@
-# =============================================================================
-# Makefile for Elixir + Bun Microservice
-# =============================================================================
+# Run `make` for the list of commands. Lint and test run in parallel with `make -j`.
 
-.PHONY: help dev dev-build dev-down dev-logs dev-shell-api dev-shell-web \
-        prod prod-build prod-down test lint format clean setup
+ELIXIR := shared api auth alert
+DEV    := docker compose -f docker/compose.development.yml
+PROD   := docker compose -f docker/compose.production.yml
 
-# Default target
+.PHONY: help setup lint test format clean dev dev-logs dev-down prod prod-logs prod-down smoke \
+        web-setup web-lint web-test web-format \
+        $(ELIXIR:%=%-setup) $(ELIXIR:%=%-lint) $(ELIXIR:%=%-test) $(ELIXIR:%=%-format)
+
 help:
-	@echo "Elixir + Bun Microservice"
+	@echo "On this machine (every command also exists per service, e.g. make auth-test):"
+	@echo "  make setup      Install the dependencies"
+	@echo "  make lint       Check formatting, compiler warnings, Credo, Biome and types"
+	@echo "  make test       Run all tests; needs PostgreSQL and RabbitMQ on localhost"
+	@echo "  make format     Format the code"
+	@echo "  make clean      Delete the dependencies and build output"
 	@echo ""
-	@echo "Development Commands:"
-	@echo "  make dev          - Start all services with hot reload"
-	@echo "  make dev-build    - Rebuild and start all services"
-	@echo "  make dev-down     - Stop all services"
-	@echo "  make dev-logs     - View logs from all services"
-	@echo "  make dev-shell-api - Shell into API container"
-	@echo "  make dev-shell-web - Shell into Web container"
+	@echo "Development stack in Docker:"
+	@echo "  make dev        Build and start"
+	@echo "  make dev-logs   Follow the logs"
+	@echo "  make dev-down   Stop"
 	@echo ""
-	@echo "Production Commands:"
-	@echo "  make prod         - Start production services"
-	@echo "  make prod-build   - Build production images"
-	@echo "  make prod-down    - Stop production services"
+	@echo "Production stack in Docker:"
+	@echo "  make prod       Build, start and wait until it is healthy"
+	@echo "  make prod-logs  Follow the logs"
+	@echo "  make prod-down  Stop"
 	@echo ""
-	@echo "Quality Commands:"
-	@echo "  make test         - Run all tests"
-	@echo "  make lint         - Run linters"
-	@echo "  make format       - Format all code"
-	@echo ""
-	@echo "Setup Commands:"
-	@echo "  make setup        - Initial setup"
-	@echo "  make clean        - Clean build artifacts"
+	@echo "  make smoke      Follow one sign-up through the running stack"
 
-# =============================================================================
-# Development
-# =============================================================================
+setup:  $(ELIXIR:%=%-setup) web-setup
+lint:   $(ELIXIR:%=%-lint) web-lint
+test:   $(ELIXIR:%=%-test) web-test
+format: $(ELIXIR:%=%-format) web-format
 
-dev:
-	cd docker && docker compose -f compose.development.yml up
+$(ELIXIR:%=%-setup): %-setup:
+	cd $* && mix deps.get
 
-dev-build:
-	cd docker && docker compose -f compose.development.yml up --build
+$(ELIXIR:%=%-lint): %-lint:
+	cd $* && mix format --check-formatted && mix compile --warnings-as-errors && mix credo --strict
 
-dev-down:
-	cd docker && docker compose -f compose.development.yml down
+$(ELIXIR:%=%-test): %-test:
+	cd $* && mix test
 
-dev-logs:
-	cd docker && docker compose -f compose.development.yml logs -f
+$(ELIXIR:%=%-format): %-format:
+	cd $* && mix format
 
-dev-shell-api:
-	docker exec -it elixir-demo-api sh
+web-setup:
+	cd web && bun install --frozen-lockfile
 
-dev-shell-web:
-	docker exec -it elixir-demo-web sh
+web-lint:
+	cd web && bun run lint && bun run typecheck
 
-dev-db:
-	docker exec -it elixir-demo-postgres psql -U postgres -d api_dev
-
-# =============================================================================
-# Production
-# =============================================================================
-
-prod:
-	cd docker && docker compose -f compose.production.yml up -d
-
-prod-build:
-	docker build -t elixir-api:latest --target production ./api
-	docker build -t elixir-web:latest --target production ./web
-
-prod-down:
-	cd docker && docker compose -f compose.production.yml down
-
-# =============================================================================
-# Testing
-# =============================================================================
-
-test: test-api test-web
-
-test-api:
-	cd api && mix test
-
-test-web:
+web-test:
 	cd web && bun test
 
-test-coverage:
-	cd api && mix coveralls
-
-# =============================================================================
-# Code Quality
-# =============================================================================
-
-lint: lint-api lint-web
-
-lint-api:
-	cd api && mix format --check-formatted
-	cd api && mix credo --strict
-
-lint-web:
-	cd web && bun run lint
-	cd web && bun run typecheck
-
-format: format-api format-web
-
-format-api:
-	cd api && mix format
-
-format-web:
+web-format:
 	cd web && bun run format
 
-# =============================================================================
-# Setup & Clean
-# =============================================================================
-
-setup: setup-api setup-web
-	@echo "Setup complete!"
-
-setup-api:
-	cd api && mix deps.get
-
-setup-web:
-	cd web && bun install
-
 clean:
-	cd api && rm -rf _build deps
-	cd web && rm -rf node_modules dist
-	cd docker && docker compose -f compose.development.yml down -v
+	rm -rf $(ELIXIR:%=%/_build) $(ELIXIR:%=%/deps) web/node_modules web/dist
 
-# =============================================================================
-# Database
-# =============================================================================
+dev:
+	$(DEV) up --build
 
-db-create:
-	cd api && mix ecto.create
+dev-logs:
+	$(DEV) logs -f
 
-db-migrate:
-	cd api && mix ecto.migrate
+dev-down:
+	$(DEV) down
 
-db-seed:
-	cd api && mix run priv/repo/seeds.exs
+prod: docker/.env
+	$(PROD) up -d --build --wait
 
-db-reset:
-	cd api && mix ecto.reset
+prod-logs:
+	$(PROD) logs -f
+
+prod-down:
+	$(PROD) down
+
+# Random secrets for the production stack. An existing file is kept.
+docker/.env:
+	@umask 077 && for name in POSTGRES_PASSWORD RABBITMQ_PASS SECRET_KEY_BASE JWT_SECRET_KEY; do \
+		echo "$$name=$$(openssl rand -hex 32)"; \
+	done > $@
+	@echo "Wrote $@"
+
+smoke:
+	./scripts/smoke.sh

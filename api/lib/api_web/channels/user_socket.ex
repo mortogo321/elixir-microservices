@@ -1,23 +1,16 @@
 defmodule ApiWeb.UserSocket do
   use Phoenix.Socket
 
+  alias Api.Accounts
+
   channel "room:*", ApiWeb.RoomChannel
-  channel "messages:*", ApiWeb.MessageChannel
+  channel "messages:lobby", ApiWeb.MessageChannel
 
   @impl true
-  def connect(%{"token" => token}, socket, _connect_info) do
-    case Api.Guardian.decode_and_verify(token) do
-      {:ok, claims} ->
-        case Api.Guardian.resource_from_claims(claims) do
-          {:ok, user} ->
-            {:ok, assign(socket, :current_user, user)}
-
-          {:error, _reason} ->
-            :error
-        end
-
-      {:error, _reason} ->
-        :error
+  def connect(%{"token" => token}, socket, _connect_info) when is_binary(token) do
+    case Accounts.authenticate(token) do
+      {:ok, account} -> {:ok, assign(socket, :current_user, account)}
+      {:error, _reason} -> :error
     end
   end
 

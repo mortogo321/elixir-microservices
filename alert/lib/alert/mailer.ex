@@ -5,7 +5,6 @@ defmodule Alert.Mailer do
 
   use Swoosh.Mailer, otp_app: :alert
   import Swoosh.Email
-  require Logger
 
   @from {"Elixir Demo", "noreply@example.com"}
 
@@ -21,13 +20,8 @@ defmodule Alert.Mailer do
       |> text_body(welcome_text(name))
 
     case deliver(email) do
-      {:ok, _} ->
-        Logger.info("Welcome email sent to #{email_address}")
-        :ok
-
-      {:error, reason} ->
-        Logger.error("Failed to send welcome email to #{email_address}: #{inspect(reason)}")
-        {:error, reason}
+      {:ok, _} -> :ok
+      {:error, reason} -> {:error, reason}
     end
   end
 
@@ -51,7 +45,7 @@ defmodule Alert.Mailer do
     <body>
       <div class="container">
         <div class="header">
-          <h1>Welcome, #{name}!</h1>
+          <h1>Welcome, #{escape_html(name)}!</h1>
         </div>
         <div class="content">
           <p>Thanks for signing up for Elixir Demo. We're excited to have you!</p>
@@ -61,7 +55,7 @@ defmodule Alert.Mailer do
             <li>Connect with other users</li>
             <li>Explore the API</li>
           </ul>
-          <a href="http://localhost:3000/auth/profile" class="button">View Your Profile</a>
+          <a href="#{profile_url()}" class="button">View Your Profile</a>
         </div>
       </div>
     </body>
@@ -80,7 +74,19 @@ defmodule Alert.Mailer do
     - Connect with other users
     - Explore the API
 
-    View your profile: http://localhost:3000/auth/profile
+    View your profile: #{profile_url()}
     """
+  end
+
+  defp profile_url, do: Application.fetch_env!(:alert, :app_url) <> "/auth/profile"
+
+  defp escape_html(text) do
+    String.replace(text, ["&", "<", ">", "\"", "'"], fn
+      "&" -> "&amp;"
+      "<" -> "&lt;"
+      ">" -> "&gt;"
+      "\"" -> "&quot;"
+      "'" -> "&#39;"
+    end)
   end
 end

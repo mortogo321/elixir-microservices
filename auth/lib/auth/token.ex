@@ -1,58 +1,49 @@
 defmodule Auth.Token do
   @moduledoc """
-  JWT token generation and validation using JOSE.
+  Signs and verifies the JWTs of the auth service (HS256).
+
+  Access and refresh tokens are signed with the same key, so every check names the
+  type it expects: a refresh token must never work as an access token.
   """
 
+  alias Auth.Accounts.User
+
+  @type reason :: :token_expired | :invalid_token
+
+  @doc "Returns `{access_token, refresh_token, access_ttl_in_seconds}`."
+  @spec generate_tokens(User.t()) :: {String.t(), String.t(), pos_integer()}
   def generate_tokens(user) do
-    config = Application.get_env(:auth, :jwt)
-    secret_key = config[:secret_key]
-    access_ttl = config[:access_token_ttl]
-    refresh_ttl = config[:refresh_token_ttl]
+    config = Application.fetch_env!(:auth, :jwt)
 
-    now = System.system_time(:second)
-
-    access_token = generate_token(user, secret_key, now, access_ttl, "access")
-    refresh_token = generate_token(user, secret_key, now, refresh_ttl, "refresh")
-
-    {access_token, refresh_token, access_ttl}
+    {
+      sign(user, "access", config[:access_token_ttl]),
+      sign(user, "refresh", config[:refresh_token_ttl]),
+      config[:access_token_ttl]
+    }
   end
 
-  def validate_token(token) do
-    config = Application.get_env(:auth, :jwt)
-    secret_key = config[:secret_key]
+  @doc "Returns the user id of a valid access token."
+  @spec validate_access_token(String.t()) :: {:ok, String.t()} | {:error, reason()}
+  def validate_access_token(token), do: validate(token, "access")
 
-    jwk = JOSE.JWK.from_oct(secret_key)
+  @doc "Returns the user id of a valid refresh token."
+  @spec validate_refresh_token(String.t()) :: {:ok, String.t()} | {:error, reason()}
+  def validate_refresh_token(token), do: validate(token, "refresh")
 
-    case JOSE.JWT.verify(jwk, token) do
-      {true, %JOSE.JWT{fields: claims}, _jws} ->
-        now = System.system_time(:second)
+  defp validate(token, type) do
+    case JOSE.JWT.verify_strict(jwk(), ["HS256"], token) do
+      {true, %JOSE.JWT{fields: %{"type" => ^type, "sub" => user_id, "exp" => exp}}, _jws} ->
+        if exp > System.system_time(:second), do: {:ok, user_id}, else: {:error, :token_expired}
 
-        if claims["exp"] < now do
-          {:error, :token_expired}
-        else
-          {:ok, claims}
-        end
-
-      {false, _, _} ->
+      # Bad signature, other algorithm, wrong type, or not a JWT at all
+      _other ->
         {:error, :invalid_token}
     end
   end
 
-  def validate_refresh_token(token) do
-    case validate_token(token) do
-      {:ok, claims} ->
-        if claims["type"] == "refresh" do
-          {:ok, claims}
-        else
-          {:error, :invalid_token_type}
-        end
+  defp sign(user, type, ttl) do
+    now = System.system_time(:second)
 
-      error ->
-        error
-    end
-  end
-
-  defp generate_token(user, secret_key, now, ttl, type) do
     claims = %{
       "sub" => to_string(user.id),
       "email" => user.email,
@@ -61,10 +52,10 @@ defmodule Auth.Token do
       "exp" => now + ttl
     }
 
-    jwk = JOSE.JWK.from_oct(secret_key)
-    jws = %{"alg" => "HS256"}
-
-    {_, token} = JOSE.JWT.sign(jwk, jws, claims) |> JOSE.JWS.compact()
+    {_, token} = jwk() |> JOSE.JWT.sign(%{"alg" => "HS256"}, claims) |> JOSE.JWS.compact()
     token
   end
+
+  defp jwk,
+    do: :auth |> Application.fetch_env!(:jwt) |> Access.get(:secret_key) |> JOSE.JWK.from_oct()
 end

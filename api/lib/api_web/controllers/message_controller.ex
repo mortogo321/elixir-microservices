@@ -3,158 +3,110 @@ defmodule ApiWeb.MessageController do
   use OpenApiSpex.ControllerSpecs
 
   alias Api.Messages
-  alias ApiWeb.Schemas.{Message, MessageRequest, MessagesResponse, Error}
+  alias ApiWeb.Schemas.{Error, Id, MessageRequest, MessageResponse, MessagesResponse}
 
-  tags(["messages"])
+  action_fallback ApiWeb.FallbackController
+  plug OpenApiSpex.Plug.CastAndValidate, render_error: ApiWeb.Plugs.RenderCastError
 
-  operation(:index,
+  @id [in: :path, type: Id, description: "Message ID", required: true]
+  @bearer [%{"bearer" => []}]
+
+  @auth_errors [
+    unauthorized: {"Missing or invalid token", "application/json", Error},
+    service_unavailable: {"The auth service is down", "application/json", Error}
+  ]
+
+  tags ["messages"]
+
+  operation :index,
     summary: "List messages",
-    description: "Returns a list of all messages (public)",
-    responses: [
-      ok: {"Messages list", "application/json", MessagesResponse}
-    ]
-  )
+    description: "Returns the latest 50 messages (public)",
+    responses: [ok: {"Messages list", "application/json", MessagesResponse}]
 
-  def index(conn, _params) do
-    messages = Messages.list_messages()
-    json(conn, %{messages: Enum.map(messages, &message_to_json/1)})
+  def index(conn, _params), do: render(conn, :index, messages: Messages.list_messages())
+
+  operation :show,
+    summary: "Get a message",
+    parameters: [id: @id],
+    security: @bearer,
+    responses:
+      [
+        ok: {"Message", "application/json", MessageResponse},
+        not_found: {"Not found", "application/json", Error},
+        unprocessable_entity: {"Invalid ID", "application/json", Error}
+      ] ++ @auth_errors
+
+  def show(conn, %{id: id}) do
+    with {:ok, message} <- Messages.fetch_message(id), do: render(conn, :show, message: message)
   end
 
-  operation(:show,
-    summary: "Get message",
-    description: "Returns a specific message by ID",
-    parameters: [
-      id: [in: :path, type: :integer, description: "Message ID", required: true]
-    ],
-    security: [%{"bearer" => []}],
-    responses: [
-      ok: {"Message", "application/json", Message},
-      not_found: {"Not found", "application/json", Error}
-    ]
-  )
+  operation :create,
+    summary: "Create a message",
+    security: @bearer,
+    request_body: {"Message content", "application/json", MessageRequest, required: true},
+    responses:
+      [
+        created: {"Message created", "application/json", MessageResponse},
+        unprocessable_entity: {"Validation error", "application/json", Error}
+      ] ++ @auth_errors
 
-  def show(conn, %{"id" => id}) do
-    message = Messages.get_message!(id)
-    json(conn, %{message: message_to_json(message)})
-  end
+  def create(conn, _params) do
+    %{message: %{content: content}} = OpenApiSpex.body_params(conn)
 
-  operation(:create,
-    summary: "Create message",
-    description: "Create a new message (requires authentication)",
-    security: [%{"bearer" => []}],
-    request_body: {"Message content", "application/json", MessageRequest},
-    responses: [
-      created: {"Message created", "application/json", Message},
-      unprocessable_entity: {"Validation error", "application/json", Error}
-    ]
-  )
-
-  def create(conn, %{"message" => message_params}) do
-    user = Guardian.Plug.current_resource(conn)
-    params = Map.put(message_params, "user_id", user.id)
-
-    case Messages.create_message(params) do
-      {:ok, message} ->
-        conn
-        |> put_status(:created)
-        |> json(%{message: message_to_json(message)})
-
-      {:error, changeset} ->
-        conn
-        |> put_status(:unprocessable_entity)
-        |> json(%{errors: format_changeset_errors(changeset)})
+    with {:ok, message} <-
+           Messages.create_message(conn.assigns.current_user.id, %{content: content}) do
+      conn |> put_status(:created) |> render(:show, message: message)
     end
   end
 
-  operation(:update,
-    summary: "Update message",
-    description: "Update an existing message (owner only)",
-    parameters: [
-      id: [in: :path, type: :integer, description: "Message ID", required: true]
-    ],
-    security: [%{"bearer" => []}],
-    request_body: {"Message content", "application/json", MessageRequest},
-    responses: [
-      ok: {"Message updated", "application/json", Message},
-      forbidden: {"Forbidden", "application/json", Error},
-      unprocessable_entity: {"Validation error", "application/json", Error}
-    ]
-  )
+  operation :update,
+    summary: "Update a message",
+    description: "Only the author can update a message",
+    parameters: [id: @id],
+    security: @bearer,
+    request_body: {"Message content", "application/json", MessageRequest, required: true},
+    responses:
+      [
+        ok: {"Message updated", "application/json", MessageResponse},
+        forbidden: {"Not the author", "application/json", Error},
+        not_found: {"Not found", "application/json", Error},
+        unprocessable_entity: {"Validation error", "application/json", Error}
+      ] ++ @auth_errors
 
-  def update(conn, %{"id" => id, "message" => message_params}) do
-    message = Messages.get_message!(id)
-    user = Guardian.Plug.current_resource(conn)
+  def update(conn, %{id: id}) do
+    %{message: %{content: content}} = OpenApiSpex.body_params(conn)
 
-    if message.user_id == user.id do
-      case Messages.update_message(message, message_params) do
-        {:ok, message} ->
-          json(conn, %{message: message_to_json(message)})
-
-        {:error, changeset} ->
-          conn
-          |> put_status(:unprocessable_entity)
-          |> json(%{errors: format_changeset_errors(changeset)})
-      end
-    else
-      conn
-      |> put_status(:forbidden)
-      |> json(%{error: "You can only update your own messages"})
+    with {:ok, message} <- Messages.fetch_message(id),
+         :ok <- authorize_author(conn, message, "You can only update your own messages"),
+         {:ok, message} <- Messages.update_message(message, %{content: content}) do
+      render(conn, :show, message: message)
     end
   end
 
-  operation(:delete,
-    summary: "Delete message",
-    description: "Delete a message (owner only)",
-    parameters: [
-      id: [in: :path, type: :integer, description: "Message ID", required: true]
-    ],
-    security: [%{"bearer" => []}],
-    responses: [
-      no_content: "Message deleted",
-      forbidden: {"Forbidden", "application/json", Error}
-    ]
-  )
+  operation :delete,
+    summary: "Delete a message",
+    description: "Only the author can delete a message",
+    parameters: [id: @id],
+    security: @bearer,
+    responses:
+      [
+        no_content: "Message deleted",
+        forbidden: {"Not the author", "application/json", Error},
+        not_found: {"Not found", "application/json", Error},
+        unprocessable_entity: {"Invalid ID", "application/json", Error}
+      ] ++ @auth_errors
 
-  def delete(conn, %{"id" => id}) do
-    message = Messages.get_message!(id)
-    user = Guardian.Plug.current_resource(conn)
-
-    if message.user_id == user.id do
-      case Messages.delete_message(message) do
-        {:ok, _message} ->
-          send_resp(conn, :no_content, "")
-
-        {:error, _changeset} ->
-          conn
-          |> put_status(:unprocessable_entity)
-          |> json(%{error: "Failed to delete message"})
-      end
-    else
-      conn
-      |> put_status(:forbidden)
-      |> json(%{error: "You can only delete your own messages"})
+  def delete(conn, %{id: id}) do
+    with {:ok, message} <- Messages.fetch_message(id),
+         :ok <- authorize_author(conn, message, "You can only delete your own messages"),
+         {:ok, _message} <- Messages.delete_message(message) do
+      send_resp(conn, :no_content, "")
     end
   end
 
-  defp message_to_json(message) do
-    %{
-      id: message.id,
-      content: message.content,
-      user: %{
-        id: message.user.id,
-        name: message.user.name,
-        email: message.user.email
-      },
-      inserted_at: message.inserted_at,
-      updated_at: message.updated_at
-    }
-  end
-
-  defp format_changeset_errors(changeset) do
-    Ecto.Changeset.traverse_errors(changeset, fn {msg, opts} ->
-      Enum.reduce(opts, msg, fn {key, value}, acc ->
-        String.replace(acc, "%{#{key}}", to_string(value))
-      end)
-    end)
+  defp authorize_author(conn, message, refusal) do
+    if message.user_id == conn.assigns.current_user.id,
+      do: :ok,
+      else: {:error, {:forbidden, refusal}}
   end
 end

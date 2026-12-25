@@ -1,41 +1,33 @@
-# Script for populating the database. You can run it as:
+# Demo messages for local development, written by the demo accounts of the auth service.
+# Safe to run again: nothing is added once there are messages.
 #
 #     mix run priv/repo/seeds.exs
 
-alias Api.Repo
-alias Api.Accounts.User
-alias Api.Messages.Message
+alias Api.{Accounts, Messages}
+alias GRPC.Client.Connection
 
-# Create demo users
-{:ok, user1} =
-  Api.Accounts.create_user(%{
-    email: "demo@example.com",
-    name: "Demo User",
-    password: "password123"
-  })
+# Signing in also copies the user to this database, for the messages to refer to
+sign_in = fn email ->
+  with {:ok, %{success: true, access_token: token}} <- Accounts.login(email, "password123"),
+       {:ok, account} <- Accounts.authenticate(token),
+       do: {:ok, account.id}
+end
 
-{:ok, user2} =
-  Api.Accounts.create_user(%{
-    email: "admin@example.com",
-    name: "Admin User",
-    password: "password123"
-  })
+with [] <- Messages.list_messages(1),
+     :ok <- Connection.await_ready(Api.Grpc.AuthClient),
+     {:ok, demo} <- sign_in.("demo@example.com"),
+     {:ok, admin} <- sign_in.("admin@example.com") do
+  for {user_id, content} <- [
+        {demo, "Hello, welcome to the chat!"},
+        {admin, "Hi there! Thanks for having me."},
+        {demo, "This is a demo of real-time messaging with Phoenix Channels."},
+        {admin, "Pretty cool, right?"}
+      ] do
+    {:ok, _message} = Messages.create_message(user_id, %{content: content})
+  end
 
-# Create some demo messages
-messages = [
-  %{content: "Hello, welcome to the chat!", user_id: user1.id},
-  %{content: "Hi there! Thanks for having me.", user_id: user2.id},
-  %{content: "This is a demo of real-time messaging with Phoenix Channels.", user_id: user1.id},
-  %{content: "Pretty cool, right?", user_id: user2.id}
-]
-
-Enum.each(messages, fn msg ->
-  %Message{}
-  |> Message.changeset(msg)
-  |> Repo.insert!()
-end)
-
-IO.puts("Seeds completed successfully!")
-IO.puts("Demo accounts:")
-IO.puts("  - email: demo@example.com, password: password123")
-IO.puts("  - email: admin@example.com, password: password123")
+  IO.puts("Added the demo messages")
+else
+  [_message] -> IO.puts("There are messages already, nothing to add")
+  _no_session -> IO.puts("Skipped the demo messages: start and seed the auth service first")
+end

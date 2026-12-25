@@ -1,190 +1,61 @@
-# Architecture Overview
+# Architecture
 
-## System Components
+The [README](../README.md) shows how the services connect. This page explains how they work together.
 
-```
-┌─────────────────────────────────────────────────────────────────────┐
-│                          Client Layer                                │
-│  ┌─────────────┐  ┌─────────────┐  ┌─────────────┐                 │
-│  │   Browser   │  │  Mobile App │  │   CLI/SDK   │                 │
-│  └──────┬──────┘  └──────┬──────┘  └──────┬──────┘                 │
-└─────────┼────────────────┼────────────────┼─────────────────────────┘
-          │                │                │
-          ▼                ▼                ▼
-┌─────────────────────────────────────────────────────────────────────┐
-│                        Gateway Layer (Bun)                          │
-│  ┌───────────────────────────────────────────────────────────────┐ │
-│  │                    Elysia Web Server                          │ │
-│  │  • REST API Gateway (proxies to Elixir API)                   │ │
-│  │  • Swagger/OpenAPI Documentation                              │ │
-│  │  • Request validation with TypeBox                            │ │
-│  │  • CORS handling                                              │ │
-│  └───────────────────────────────────────────────────────────────┘ │
-│                              Port: 3000                             │
-└─────────────────────────────────────────────────────────────────────┘
-                               │
-                               ▼
-┌─────────────────────────────────────────────────────────────────────┐
-│                        API Layer (Elixir/Phoenix)                   │
-│  ┌───────────────────────────────────────────────────────────────┐ │
-│  │                    Phoenix Framework                          │ │
-│  │  • REST API Controllers                                       │ │
-│  │  • Phoenix Channels (WebSocket real-time)                     │ │
-│  │  • Guardian JWT Authentication                                │ │
-│  │  • OpenAPI/Swagger Documentation                              │ │
-│  └───────────────────────────────────────────────────────────────┘ │
-│                              Port: 4000                             │
-└─────────────────────────────────────────────────────────────────────┘
-                               │
-                               ▼
-┌─────────────────────────────────────────────────────────────────────┐
-│                        Data Layer (PostgreSQL)                      │
-│  ┌───────────────────────────────────────────────────────────────┐ │
-│  │                    PostgreSQL 16                              │ │
-│  │  • Users table                                                │ │
-│  │  • Messages table                                             │ │
-│  │  • Managed by Ecto migrations                                 │ │
-│  └───────────────────────────────────────────────────────────────┘ │
-│                              Port: 5432                             │
-└─────────────────────────────────────────────────────────────────────┘
-```
+## Who owns what
 
-## Directory Structure
+| Service | Data | Talks to |
+|---------|------|----------|
+| `web` | none | `api` over HTTP |
+| `api` | messages; id and name of their authors | `auth` over gRPC |
+| `auth` | accounts: e-mail, name, password hash | RabbitMQ, as publisher |
+| `alert` | none | RabbitMQ, as consumer; the mail server over SMTP |
+
+`api` and `auth` each have their own database and never read the other's tables.
+
+## Authentication
+
+1. `auth` signs two JWTs on register, login and refresh: a short-lived access token and a refresh
+   token. Both name their type, so a refresh token does not work as an access token.
+2. `api` holds no signing key. For each protected request, and for each WebSocket connection, it
+   calls `ValidateToken` on `auth` and gets the account back.
+3. The first authenticated request of a user stores their id and name in the database of `api`, for
+   the messages to refer to. The row is written again only when the name has changed.
+
+The e-mail address is visible to its owner in `/users/me`. Everybody else sees the id and name.
+
+## Sign-up
 
 ```
-elixir/
-├── api/                          # Elixir Phoenix API
-│   ├── config/                   # Environment configurations
-│   │   ├── config.exs           # Base config
-│   │   ├── dev.exs              # Development config
-│   │   ├── prod.exs             # Production config
-│   │   ├── test.exs             # Test config
-│   │   └── runtime.exs          # Runtime config (prod)
-│   ├── lib/
-│   │   ├── api/                 # Business logic
-│   │   │   ├── accounts.ex      # User management context
-│   │   │   ├── accounts/        # User schema
-│   │   │   ├── messages.ex      # Messages context
-│   │   │   ├── messages/        # Message schema
-│   │   │   ├── guardian.ex      # JWT configuration
-│   │   │   └── repo.ex          # Database repository
-│   │   └── api_web/             # Web layer
-│   │       ├── channels/        # Phoenix Channels
-│   │       ├── controllers/     # REST controllers
-│   │       ├── plugs/           # Auth plugs
-│   │       ├── endpoint.ex      # HTTP endpoint
-│   │       └── router.ex        # Routes
-│   ├── priv/
-│   │   └── repo/
-│   │       ├── migrations/      # Ecto migrations
-│   │       └── seeds.exs        # Database seeds
-│   ├── test/                    # Tests
-│   ├── Dockerfile               # Multi-stage Docker build
-│   └── mix.exs                  # Dependencies
-│
-├── web/                          # Bun Web Service
-│   ├── src/
-│   │   ├── lib/
-│   │   │   ├── api-client.ts    # HTTP client for API
-│   │   │   └── socket.ts        # Phoenix socket client
-│   │   ├── routes/
-│   │   │   ├── api.ts           # API proxy routes
-│   │   │   └── health.ts        # Health check
-│   │   └── index.ts             # Entry point
-│   ├── Dockerfile               # Multi-stage Docker build
-│   ├── package.json             # Dependencies
-│   └── tsconfig.json            # TypeScript config
-│
-├── docker/                       # Docker configurations
-│   ├── compose.development.yml  # Dev compose with hot reload
-│   ├── compose.production.yml   # Production compose
-│   └── init-db.sql              # Database initialization
-│
-├── docs/                         # Documentation
-│   ├── ARCHITECTURE.md          # This file
-│   ├── API.md                   # API reference
-│   ├── DEVELOPMENT.md           # Development guide
-│   └── DEPLOYMENT.md            # Deployment guide
-│
-└── .github/
-    └── workflows/
-        └── ci.yml               # CI/CD pipeline
+web ──▶ api ──▶ auth ──▶ exchange "events" ──▶ queue "alert.user_signup" ──▶ alert ──▶ mail server
+                         key "user.signup"          │         ▲
+                                                    │         └── failed: again after a delay
+                                                    ▼
+                                      queue "alert.user_signup.dead"
 ```
 
-## Data Flow
+`auth` publishes `user.signup` after the account is stored. `alert` sends the welcome mail and
+acknowledges the event. If sending fails, it rejects the event and the quorum queue delivers it
+again, up to 5 times with a delay that grows from 1 to 30 seconds. After that, or right away when
+the event cannot be understood, it goes to the dead-letter queue. The delayed retry needs
+RabbitMQ 4.3 or later.
 
-### REST API Request Flow
+Addresses and names never reach the log of `alert`.
 
-```
-Client Request
-     │
-     ▼
-┌─────────────┐
-│  Bun/Elysia │ ◄─── Validation, CORS, Swagger
-└──────┬──────┘
-       │
-       ▼
-┌─────────────┐
-│   Phoenix   │ ◄─── Authentication (Guardian JWT)
-│   Router    │
-└──────┬──────┘
-       │
-       ▼
-┌─────────────┐
-│ Controller  │ ◄─── Business Logic
-└──────┬──────┘
-       │
-       ▼
-┌─────────────┐
-│   Context   │ ◄─── Data Access (Ecto)
-└──────┬──────┘
-       │
-       ▼
-┌─────────────┐
-│ PostgreSQL  │
-└─────────────┘
-```
+## When something is down
 
-### Real-time WebSocket Flow
+| Down | Effect |
+|------|--------|
+| `auth` | `api` answers 503 where it needs an account; `GET /api/messages` still works. It reconnects by itself. |
+| RabbitMQ | Sign-up works, but its event is logged and dropped, so no welcome mail is sent. `auth` and `alert` reconnect by themselves. |
+| Mail server | `alert` retries, then dead-letters. |
+| `api` | `web` answers 503, or 504 when the API takes longer than 5 seconds. |
 
-```
-Client WebSocket Connection
-        │
-        ▼
-┌───────────────┐
-│  UserSocket   │ ◄─── JWT Authentication
-└───────┬───────┘
-        │
-        ▼
-┌───────────────┐
-│   Channel     │ ◄─── room:lobby, messages:lobby
-└───────┬───────┘
-        │
-        ├─────────────────┐
-        ▼                 ▼
-┌───────────────┐  ┌───────────────┐
-│    PubSub     │  │   Broadcast   │
-│ (in-process)  │  │ (to clients)  │
-└───────────────┘  └───────────────┘
-```
+Publishing is best effort on purpose, so that the broker cannot block a registration. To guarantee
+the event, store it in the transaction that creates the account (the outbox pattern).
 
-## Technology Choices
+## Real time
 
-| Component | Technology | Reason |
-|-----------|------------|--------|
-| API | Elixir/Phoenix | Excellent concurrency, fault tolerance, real-time support |
-| Gateway | Bun/Elysia | Fast startup, TypeScript, modern DX |
-| Database | PostgreSQL | Reliable, ACID compliant, great with Ecto |
-| Auth | Guardian/JWT | Stateless, scalable authentication |
-| Real-time | Phoenix Channels | Built-in WebSocket support, PubSub |
-| Containers | Docker | Consistent environments, easy deployment |
-| CI/CD | GitHub Actions | Integrated with GitHub, free for public repos |
-
-## Security Considerations
-
-1. **Authentication**: JWT tokens via Guardian
-2. **Authorization**: User-based message ownership
-3. **Input Validation**: Ecto changesets + Elysia TypeBox
-4. **CORS**: Configured for specific origins
-5. **SQL Injection**: Prevented by Ecto parameterized queries
-6. **Password Storage**: Bcrypt hashing
+Clients connect to `/socket` of `api` with an access token. `messages:lobby` pushes every change to
+a message, whether it came in over REST or over a channel, through Phoenix PubSub. `room:lobby` is a
+plain chat room that stores nothing. The events are listed in the [API reference](API.md#websocket).

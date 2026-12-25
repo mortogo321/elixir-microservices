@@ -18,7 +18,7 @@ defmodule Shared.JSON do
   end
 
   @doc """
-  Decode JSON with atom keys (use with caution - only for trusted input).
+  Decode JSON. Keys are strings; pass `keys: :atoms` only for trusted input.
   """
   def decode(json, opts \\ []) do
     Jason.decode(json, opts)

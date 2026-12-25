@@ -1,22 +1,41 @@
 version: 2
 updates:
-  - package-ecosystem: "mix"
-    directories:
-      - "/api"
-      - "/auth"
-      - "/alert"
-      - "/shared"
+  - package-ecosystem: mix
+    directories: [/api, /auth, /alert, /shared]
     schedule:
-      interval: "weekly"
-  - package-ecosystem: "bun"
-    directory: "/web"
+      interval: weekly
+    groups:
+      mix:
+        patterns: ["*"]
+
+  - package-ecosystem: bun
+    directory: /web
     schedule:
-      interval: "weekly"
-  - package-ecosystem: "docker"
-    directory: "/docker"
+      interval: weekly
+    groups:
+      bun:
+        patterns: ["*"]
+
+  - package-ecosystem: docker
+    directories: [/docker, /web]
     schedule:
-      interval: "weekly"
-  - package-ecosystem: "github-actions"
-    directory: "/"
+      interval: weekly
+    groups:
+      docker:
+        patterns: ["*"]
+
+  - package-ecosystem: docker-compose
+    directory: /docker
     schedule:
-      interval: "weekly"
+      interval: weekly
+    groups:
+      docker-compose:
+        patterns: ["*"]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      github-actions:
+        patterns: ["*"]

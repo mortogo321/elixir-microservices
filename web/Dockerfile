@@ -6,7 +6,7 @@
 # -----------------------------------------------------------------------------
 # Stage: base - Common base image with Bun
 # -----------------------------------------------------------------------------
-FROM oven/bun:1.4.2-alpine AS base
+FROM oven/bun:1.5.0-alpine AS base
 
 WORKDIR /app
 
@@ -17,39 +17,22 @@ FROM base AS development
 
 ENV NODE_ENV=development
 
-# Copy package files first for better layer caching (support both lockfile formats)
-COPY package.json bun.lock* bun.lockb* ./
-
-# Install dependencies (will be overwritten by volume mount but cached in image)
-RUN bun install
-
-# Copy entrypoint script that watches for package.json changes
-COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
-RUN chmod +x /usr/local/bin/docker-entrypoint.sh
-
-# The source code will be mounted as a volume for hot reload
-# This allows editing on host and auto-reload in container
+# compose mounts the source, package.json and bun.lock over this
+COPY package.json bun.lock ./
+RUN bun install --frozen-lockfile
 
 EXPOSE 3000
 
-# Use entrypoint that watches package.json and runs hot reload
-CMD ["/usr/local/bin/docker-entrypoint.sh"]
-
-# -----------------------------------------------------------------------------
-# Stage: deps - Install production dependencies
-# -----------------------------------------------------------------------------
-FROM base AS deps
-
-COPY package.json bun.lock* bun.lockb* ./
-RUN bun install --production
+# Installs again on start, because package.json may have changed since the build
+CMD ["sh", "-c", "bun install --frozen-lockfile && exec bun run --hot src/index.ts"]
 
 # -----------------------------------------------------------------------------
 # Stage: build - Build application for production
 # -----------------------------------------------------------------------------
 FROM base AS build
 
-COPY package.json bun.lock* bun.lockb* ./
-RUN bun install
+COPY package.json bun.lock ./
+RUN bun install --frozen-lockfile
 
 COPY tsconfig.json biome.json ./
 COPY src src
@@ -61,13 +44,12 @@ RUN bun build src/index.ts --outdir ./dist --target bun --minify
 # -----------------------------------------------------------------------------
 # Stage: production - Minimal runtime image
 # -----------------------------------------------------------------------------
-FROM oven/bun:1.4.2-alpine AS production
+FROM oven/bun:1.5.0-alpine AS production
 
 WORKDIR /app
 
 # bun user already exists in oven/bun image, just use it
-# Copy production dependencies
-COPY --from=deps /app/node_modules ./node_modules
+# Dependencies are bundled into dist, so no node_modules is needed
 COPY --from=build /app/dist ./dist
 COPY package.json ./
 
@@ -78,7 +60,7 @@ ENV NODE_ENV=production
 EXPOSE 3000
 
 # Health check
-HEALTHCHECK --interval=30s --timeout=5s --start-period=5s --retries=3 \
-    CMD wget -qO- http://localhost:3000/health || exit 1
+HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --start-interval=1s --retries=3 \
+    CMD wget -qO- "http://127.0.0.1:${PORT:-3000}/health" || exit 1
 
 CMD ["bun", "run", "dist/index.js"]

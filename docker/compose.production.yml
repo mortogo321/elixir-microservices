@@ -1,197 +1,157 @@
-# =============================================================================
-# Docker Compose for Production
-# Features: Optimized builds, health checks, security
-# Build Elixir images from repo root:
-#   docker build --build-arg APP_NAME=api -f docker/Dockerfile.elixir .
-# =============================================================================
+# Production stack: release images, with the migrations run before each start.
+# The secrets come from docker/.env, which `make docker/.env` generates.
 
-name: elixir-demo
+name: elixir-demo-prod
+
+x-healthcheck: &healthcheck
+  interval: 10s
+  timeout: 5s
+  retries: 5
+  start_period: 60s
+  start_interval: 2s
+
+x-postgres-env: &postgres-env
+  POSTGRES_USER: ${POSTGRES_USER:-postgres}
+  POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?missing, run make docker/.env}
+
+x-rabbitmq-env: &rabbitmq-env
+  RABBITMQ_HOST: rabbitmq
+  RABBITMQ_USER: ${RABBITMQ_USER:-rabbitmq}
+  RABBITMQ_PASS: ${RABBITMQ_PASS:?missing, run make docker/.env}
 
 services:
-  # ---------------------------------------------------------------------------
-  # RabbitMQ Message Broker
-  # ---------------------------------------------------------------------------
-  rabbitmq:
-    image: rabbitmq:4.3.5-management-alpine
-    environment:
-      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:-guest}
-      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASS:-guest}
-    healthcheck:
-      test: ["CMD", "rabbitmq-diagnostics", "check_running"]
-      interval: 10s
-      timeout: 5s
-      retries: 5
-    networks:
-      - elixir-network
-    restart: unless-stopped
-
-  # ---------------------------------------------------------------------------
-  # Mailpit - Email Testing (staging parity; disable in real prod)
-  # ---------------------------------------------------------------------------
-  mailpit:
-    image: axllent/mailpit:v1.30
-    environment:
-      MP_SMTP_AUTH_ACCEPT_ANY: 1
-      MP_SMTP_AUTH_ALLOW_INSECURE: 1
-    networks:
-      - elixir-network
-    restart: unless-stopped
-
-  # ---------------------------------------------------------------------------
-  # PostgreSQL Database
-  # ---------------------------------------------------------------------------
   postgres:
-    image: postgres:17.11-alpine
-    environment:
-      POSTGRES_USER: ${POSTGRES_USER}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
-      POSTGRES_DB: ${POSTGRES_DB}
+    image: postgres:19.0-alpine
+    environment: *postgres-env
     volumes:
-      - postgres_data:/var/lib/postgresql/data
+      # Since version 18 the image keeps its data in a versioned folder below this one
+      - postgres_data:/var/lib/postgresql
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER}"]
-      interval: 10s
-      timeout: 5s
-      retries: 5
-    networks:
-      - elixir-network
+      <<: *healthcheck
+      # Over TCP: the socket answers too early, while the first start is still initialising
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U $$POSTGRES_USER"]
     restart: unless-stopped
 
-  # ---------------------------------------------------------------------------
-  # Auth gRPC Service - Production
-  # ---------------------------------------------------------------------------
+  rabbitmq:
+    image: rabbitmq:4.4.2-management-alpine
+    # The data folder is named after the host, so a random name would lose the queues
+    hostname: rabbitmq
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:-rabbitmq}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASS:?missing, run make docker/.env}
+    volumes:
+      - rabbitmq_data:/var/lib/rabbitmq
+    healthcheck:
+      <<: *healthcheck
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "check_running"]
+      start_interval: 5s
+    restart: unless-stopped
+
+  # Stands in for a mail server. Point SMTP_HOST of alert at a real relay to send mail.
+  mailpit:
+    image: axllent/mailpit:v1.35
+    ports:
+      - "127.0.0.1:8025:8025" # web UI
+    restart: unless-stopped
+
   auth:
     build:
       context: ..
       dockerfile: docker/Dockerfile.elixir
-      target: production
       args:
         APP_NAME: auth
+    command: sh -c "bin/auth eval 'Auth.Release.migrate()' && exec bin/auth start"
     environment:
-      MIX_ENV: prod
-      POSTGRES_USER: ${POSTGRES_USER}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      <<: [*postgres-env, *rabbitmq-env]
       POSTGRES_HOST: postgres
-      POSTGRES_DB: ${AUTH_DB:-auth_prod}
-      GRPC_PORT: 50051
-      JWT_SECRET_KEY: ${JWT_SECRET_KEY}
+      POSTGRES_DB: auth_prod
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:?missing, run make docker/.env}
       ACCESS_TOKEN_TTL: ${ACCESS_TOKEN_TTL:-3600}
       REFRESH_TOKEN_TTL: ${REFRESH_TOKEN_TTL:-604800}
-      RABBITMQ_HOST: rabbitmq
-      RABBITMQ_USER: ${RABBITMQ_USER:-guest}
-      RABBITMQ_PASS: ${RABBITMQ_PASS:-guest}
     depends_on:
       postgres:
         condition: service_healthy
       rabbitmq:
         condition: service_healthy
-    networks:
-      - elixir-network
+    healthcheck:
+      <<: *healthcheck
+      test: ["CMD", "nc", "-z", "127.0.0.1", "50051"]
     restart: unless-stopped
     deploy:
       resources:
         limits:
-          cpus: '0.5'
+          cpus: "0.5"
           memory: 256M
 
-  # ---------------------------------------------------------------------------
-  # Elixir Phoenix API - Production
-  # ---------------------------------------------------------------------------
   api:
     build:
       context: ..
       dockerfile: docker/Dockerfile.elixir
-      target: production
       args:
         APP_NAME: api
+    command: sh -c "bin/api eval 'Api.Release.migrate()' && exec bin/api start"
     environment:
-      MIX_ENV: prod
-      DATABASE_URL: ecto://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres/${POSTGRES_DB}
-      POSTGRES_USER: ${POSTGRES_USER}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      <<: *postgres-env
       POSTGRES_HOST: postgres
-      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_DB: api_prod
       PHX_HOST: ${PHX_HOST:-localhost}
-      PORT: 4000
-      SECRET_KEY_BASE: ${SECRET_KEY_BASE}
-      GUARDIAN_SECRET_KEY: ${GUARDIAN_SECRET_KEY}
-      POOL_SIZE: ${POOL_SIZE:-10}
+      SECRET_KEY_BASE: ${SECRET_KEY_BASE:?missing, run make docker/.env}
       AUTH_GRPC_HOST: auth
-      AUTH_GRPC_PORT: 50051
     ports:
       - "4000:4000"
     depends_on:
       postgres:
         condition: service_healthy
       auth:
-        condition: service_started
-    networks:
-      - elixir-network
+        condition: service_healthy
+    healthcheck:
+      <<: *healthcheck
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:4000/api/health"]
     restart: unless-stopped
     deploy:
       resources:
         limits:
-          cpus: '1'
+          cpus: "1"
           memory: 512M
 
-  # ---------------------------------------------------------------------------
-  # Alert Consumer - Production
-  # ---------------------------------------------------------------------------
   alert:
     build:
       context: ..
       dockerfile: docker/Dockerfile.elixir
-      target: production
       args:
         APP_NAME: alert
     environment:
-      MIX_ENV: prod
-      RABBITMQ_HOST: rabbitmq
-      RABBITMQ_USER: ${RABBITMQ_USER:-guest}
-      RABBITMQ_PASS: ${RABBITMQ_PASS:-guest}
+      <<: *rabbitmq-env
       SMTP_HOST: mailpit
-      SMTP_PORT: 1025
+      APP_URL: ${APP_URL:-http://localhost:3000}
     depends_on:
       rabbitmq:
         condition: service_healthy
-      mailpit:
-        condition: service_started
-    networks:
-      - elixir-network
     restart: unless-stopped
     deploy:
       resources:
         limits:
-          cpus: '0.5'
+          cpus: "0.5"
           memory: 256M
 
-  # ---------------------------------------------------------------------------
-  # Bun Web Service - Production
-  # ---------------------------------------------------------------------------
+  # Its health check is in web/Dockerfile
   web:
     build:
       context: ../web
-      dockerfile: Dockerfile
-      target: production
     environment:
-      NODE_ENV: production
       API_URL: http://api:4000/api
     ports:
       - "3000:3000"
     depends_on:
-      - api
-    networks:
-      - elixir-network
+      api:
+        condition: service_healthy
     restart: unless-stopped
     deploy:
       resources:
         limits:
-          cpus: '0.5'
+          cpus: "0.5"
           memory: 256M
 
 volumes:
   postgres_data:
-
-networks:
-  elixir-network:
-    driver: bridge
+  rabbitmq_data:

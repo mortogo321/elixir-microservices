@@ -1,109 +1,57 @@
-# =============================================================================
-# Shared Multi-stage Dockerfile for Elixir Services
-# Supports: development (hot reload) and production builds
-# Usage: docker build --build-arg APP_NAME=auth -f docker/Dockerfile.elixir .
-# =============================================================================
+# One Dockerfile for the three Elixir services, built from the repository root:
+#   docker build --build-arg APP_NAME=auth -f docker/Dockerfile.elixir .
 
-ARG APP_NAME=app
+FROM elixir:1.20-otp-29-alpine AS base
 
-# -----------------------------------------------------------------------------
-# Stage: base - Common base image with Elixir and dependencies
-# -----------------------------------------------------------------------------
-FROM elixir:1.20-otp-28-alpine AS base
-
-RUN apk add --no-cache \
-    build-base \
-    git \
-    inotify-tools \
-    postgresql-client
+# bcrypt is compiled from C
+RUN apk add --no-cache build-base && \
+    mix local.hex --force && \
+    mix local.rebar --force
 
 WORKDIR /app
 
-# Install hex + rebar
-RUN mix local.hex --force && \
-    mix local.rebar --force
-
 # -----------------------------------------------------------------------------
-# Stage: development - For hot reload during development
+# development: compose mounts the source and sets the command. Dependencies and
+# build output stay in volumes, apart from the ones of the host.
 # -----------------------------------------------------------------------------
 FROM base AS development
 
-ARG APP_NAME
-ENV MIX_ENV=dev
-ENV APP_NAME=${APP_NAME}
-
-# Copy shared library first (to /shared for ../shared path reference)
-COPY shared /shared
-
-# Copy service mix.exs (mix.lock may not exist initially)
-COPY ${APP_NAME}/mix.exs ./
-COPY ${APP_NAME}/mix.lock* ./
-
-# Get dependencies
-RUN mix deps.get || true
-
-# Copy config and entrypoint
-COPY ${APP_NAME}/config config
-COPY docker/docker-entrypoint.elixir.sh /usr/local/bin/docker-entrypoint.sh
-RUN chmod +x /usr/local/bin/docker-entrypoint.sh
-
-# Use entrypoint that watches mix.exs
-CMD ["/usr/local/bin/docker-entrypoint.sh"]
+ENV MIX_ENV=dev MIX_DEPS_PATH=/deps MIX_BUILD_ROOT=/build
 
 # -----------------------------------------------------------------------------
-# Stage: deps - Build dependencies for production
+# build: assembles the release
 # -----------------------------------------------------------------------------
-FROM base AS deps
+FROM base AS build
 
 ARG APP_NAME
 ENV MIX_ENV=prod
 
+# mix.exs refers to it as ../shared
 COPY shared /shared
-COPY ${APP_NAME}/mix.exs ./
-COPY ${APP_NAME}/mix.lock* ./
-RUN mix deps.get --only prod
+COPY ${APP_NAME}/mix.exs ${APP_NAME}/mix.lock ./
+RUN mix deps.get --only prod --check-locked
+
+COPY ${APP_NAME}/config/config.exs ${APP_NAME}/config/prod.exs config/
 RUN mix deps.compile
 
-# -----------------------------------------------------------------------------
-# Stage: build - Compile application for production
-# -----------------------------------------------------------------------------
-FROM deps AS build
-
-ARG APP_NAME
-
-COPY ${APP_NAME}/config config
-COPY ${APP_NAME}/lib lib
-# Copy priv directory if it exists (not all services have it)
-COPY ${APP_NAME}/priv* priv/
-
-RUN mix compile
+COPY ${APP_NAME} .
 RUN mix release
 
 # -----------------------------------------------------------------------------
-# Stage: production - Minimal runtime image
+# production: has to be the Alpine release that the Elixir image is built on
 # -----------------------------------------------------------------------------
-FROM alpine:3.22 AS production
+FROM alpine:3.25 AS production
 
 ARG APP_NAME
 ENV APP_NAME=${APP_NAME}
 
-RUN apk add --no-cache \
-    libstdc++ \
-    openssl \
-    ncurses-libs \
-    postgresql-client
-
-WORKDIR /app
-
-# Create non-root user
-RUN addgroup -g 1000 elixir && \
+RUN apk add --no-cache libstdc++ lksctp-tools ncurses-libs openssl && \
+    addgroup -g 1000 elixir && \
     adduser -u 1000 -G elixir -s /bin/sh -D elixir
 
+WORKDIR /app
 COPY --from=build --chown=elixir:elixir /app/_build/prod/rel/${APP_NAME} ./
 
 USER elixir
 
-ENV MIX_ENV=prod
-
-# APP_NAME is an ENV (see above) so the shell expands it at runtime.
 CMD ["sh", "-c", "exec bin/${APP_NAME} start"]

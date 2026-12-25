@@ -1,89 +1,48 @@
-export class ApiClient {
-  private baseUrl: string;
+export interface ProxyOptions {
+  apiUrl: string;
+  timeoutMs?: number;
+}
 
-  constructor(baseUrl: string) {
-    this.baseUrl = baseUrl;
-  }
+export interface ProxyRequest {
+  method: "GET" | "POST" | "PUT" | "DELETE";
+  path: string;
+  body?: unknown;
+  authorization?: string;
+}
 
-  private getHeaders(token?: string): HeadersInit {
-    const headers: HeadersInit = {
-      "Content-Type": "application/json",
-    };
+export type ApiProxy = (request: ProxyRequest) => Promise<Response>;
 
-    if (token) {
-      headers.Authorization = token;
+export function createProxy({
+  apiUrl,
+  timeoutMs = 5000,
+}: ProxyOptions): ApiProxy {
+  return async ({ method, path, body, authorization }) => {
+    const headers = new Headers();
+    if (body !== undefined) headers.set("Content-Type", "application/json");
+    if (authorization) headers.set("Authorization", authorization);
+
+    try {
+      const upstream = await fetch(`${apiUrl}${path}`, {
+        method,
+        headers,
+        body: body === undefined ? undefined : JSON.stringify(body),
+        redirect: "manual",
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+
+      const contentType = upstream.headers.get("content-type");
+      return new Response(
+        upstream.status === 204 ? null : await upstream.arrayBuffer(),
+        {
+          status: upstream.status,
+          headers: contentType ? { "Content-Type": contentType } : undefined,
+        },
+      );
+    } catch (error) {
+      if (error instanceof Error && error.name === "TimeoutError") {
+        return Response.json({ error: "API timed out" }, { status: 504 });
+      }
+      return Response.json({ error: "API is unavailable" }, { status: 503 });
     }
-
-    return headers;
-  }
-
-  async get<T>(path: string, token?: string): Promise<T> {
-    const response = await fetch(`${this.baseUrl}${path}`, {
-      method: "GET",
-      headers: this.getHeaders(token),
-    });
-
-    if (!response.ok) {
-      const error = await response
-        .json()
-        .catch(() => ({ error: "Unknown error" }));
-      throw new Error(error.error || `HTTP error! status: ${response.status}`);
-    }
-
-    return response.json();
-  }
-
-  async post<T>(path: string, data: unknown, token?: string): Promise<T> {
-    const response = await fetch(`${this.baseUrl}${path}`, {
-      method: "POST",
-      headers: this.getHeaders(token),
-      body: JSON.stringify(data),
-    });
-
-    if (!response.ok) {
-      const error = await response
-        .json()
-        .catch(() => ({ error: "Unknown error" }));
-      throw new Error(error.error || `HTTP error! status: ${response.status}`);
-    }
-
-    return response.json();
-  }
-
-  async put<T>(path: string, data: unknown, token?: string): Promise<T> {
-    const response = await fetch(`${this.baseUrl}${path}`, {
-      method: "PUT",
-      headers: this.getHeaders(token),
-      body: JSON.stringify(data),
-    });
-
-    if (!response.ok) {
-      const error = await response
-        .json()
-        .catch(() => ({ error: "Unknown error" }));
-      throw new Error(error.error || `HTTP error! status: ${response.status}`);
-    }
-
-    return response.json();
-  }
-
-  async delete<T>(path: string, token?: string): Promise<T | null> {
-    const response = await fetch(`${this.baseUrl}${path}`, {
-      method: "DELETE",
-      headers: this.getHeaders(token),
-    });
-
-    if (!response.ok) {
-      const error = await response
-        .json()
-        .catch(() => ({ error: "Unknown error" }));
-      throw new Error(error.error || `HTTP error! status: ${response.status}`);
-    }
-
-    if (response.status === 204) {
-      return null;
-    }
-
-    return response.json();
-  }
+  };
 }

@@ -7,7 +7,7 @@ defmodule ApiWeb.Router do
   end
 
   pipeline :auth do
-    plug ApiWeb.Plugs.AuthPipeline
+    plug ApiWeb.Plugs.Authenticate
   end
 
   scope "/api" do
@@ -32,7 +32,6 @@ defmodule ApiWeb.Router do
     post "/auth/register", AuthController, :register
     post "/auth/login", AuthController, :login
     post "/auth/refresh", AuthController, :refresh
-    get "/auth/validate", AuthController, :validate
 
     # Public messages (read only)
     get "/messages", MessageController, :index
@@ -41,9 +40,11 @@ defmodule ApiWeb.Router do
   scope "/api", ApiWeb do
     pipe_through [:api, :auth]
 
+    get "/auth/validate", AuthController, :validate
+
     # Protected user routes
     get "/users/me", UserController, :me
-    resources "/users", UserController, except: [:new, :edit]
+    resources "/users", UserController, only: [:index, :show]
 
     # Protected message routes
     post "/messages", MessageController, :create

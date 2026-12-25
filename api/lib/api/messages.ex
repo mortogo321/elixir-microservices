@@ -1,65 +1,51 @@
 defmodule Api.Messages do
   @moduledoc """
-  The Messages context for real-time chat.
+  The public chat. Every change is broadcast on the `"messages"` topic of `Api.PubSub`.
   """
 
-  import Ecto.Query, warn: false
-  alias Api.Repo
-  alias Api.Messages.Message
+  import Ecto.Query
 
+  alias Api.Messages.Message
+  alias Api.Repo
+
+  @doc "Returns the latest messages, the oldest of them first."
   def list_messages(limit \\ 50) do
-    Message
-    |> order_by([m], desc: m.inserted_at)
-    |> limit(^limit)
-    |> preload(:user)
-    |> Repo.all()
+    Repo.all(from m in Message, order_by: [desc: m.id], limit: ^limit, preload: :user)
     |> Enum.reverse()
   end
 
-  def get_message!(id), do: Repo.get!(Message, id) |> Repo.preload(:user)
+  def fetch_message(id) do
+    case Repo.get(Message, id) do
+      nil -> {:error, :not_found}
+      message -> {:ok, Repo.preload(message, :user)}
+    end
+  end
 
-  def create_message(attrs \\ %{}) do
-    %Message{}
+  def create_message(user_id, attrs) do
+    %Message{user_id: user_id}
     |> Message.changeset(attrs)
     |> Repo.insert()
-    |> case do
-      {:ok, message} ->
-        message = Repo.preload(message, :user)
-        broadcast_message(:new_message, message)
-        {:ok, message}
-
-      error ->
-        error
-    end
+    |> broadcast(:new_message)
   end
 
   def update_message(%Message{} = message, attrs) do
     message
     |> Message.changeset(attrs)
     |> Repo.update()
-    |> case do
-      {:ok, message} ->
-        message = Repo.preload(message, :user)
-        broadcast_message(:message_updated, message)
-        {:ok, message}
-
-      error ->
-        error
-    end
+    |> broadcast(:message_updated)
   end
 
   def delete_message(%Message{} = message) do
-    case Repo.delete(message) do
-      {:ok, message} ->
-        broadcast_message(:message_deleted, message)
-        {:ok, message}
-
-      error ->
-        error
-    end
+    message
+    |> Repo.delete()
+    |> broadcast(:message_deleted)
   end
 
-  defp broadcast_message(event, message) do
+  defp broadcast({:ok, message}, event) do
+    message = Repo.preload(message, :user)
     Phoenix.PubSub.broadcast(Api.PubSub, "messages", {event, message})
+    {:ok, message}
   end
+
+  defp broadcast({:error, changeset}, _event), do: {:error, changeset}
 end

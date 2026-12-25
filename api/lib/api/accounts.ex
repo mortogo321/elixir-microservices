@@ -1,57 +1,61 @@
 defmodule Api.Accounts do
   @moduledoc """
-  The Accounts context.
+  Sign-up, sign-in and the known users.
+
+  The auth service owns the accounts. This database only has a copy of the id and name
+  of every user who has made an authenticated request, for messages to refer to.
   """
 
-  import Ecto.Query, warn: false
-  alias Api.Repo
+  import Ecto.Query
+
   alias Api.Accounts.User
+  alias Api.Repo
 
-  def list_users do
-    Repo.all(User)
-  end
+  @max_users 100
 
-  def get_user(id), do: Repo.get(User, id)
+  def register(email, password, name), do: auth_client().register(email, password, name)
+  def login(email, password), do: auth_client().login(email, password)
+  def refresh(refresh_token), do: auth_client().refresh_token(refresh_token)
 
-  def get_user!(id), do: Repo.get!(User, id)
+  @doc "Returns the account that an access token belongs to."
+  @spec authenticate(String.t()) ::
+          {:ok, Auth.User.t()} | {:error, :unauthenticated | :auth_unavailable}
+  def authenticate(access_token) do
+    case auth_client().validate_token(access_token) do
+      {:ok, %{valid: true, user: account}} ->
+        save_copy(account)
+        {:ok, account}
 
-  def get_user_by_email(email) do
-    Repo.get_by(User, email: email)
-  end
+      {:ok, _invalid} ->
+        {:error, :unauthenticated}
 
-  def create_user(attrs \\ %{}) do
-    %User{}
-    |> User.changeset(attrs)
-    |> Repo.insert()
-  end
-
-  def update_user(%User{} = user, attrs) do
-    user
-    |> User.changeset(attrs)
-    |> Repo.update()
-  end
-
-  def delete_user(%User{} = user) do
-    Repo.delete(user)
-  end
-
-  def change_user(%User{} = user, attrs \\ %{}) do
-    User.changeset(user, attrs)
-  end
-
-  def authenticate_user(email, password) do
-    user = get_user_by_email(email)
-
-    cond do
-      user && Bcrypt.verify_pass(password, user.password_hash) ->
-        {:ok, user}
-
-      user ->
-        {:error, :invalid_credentials}
-
-      true ->
-        Bcrypt.no_user_verify()
-        {:error, :invalid_credentials}
+      {:error, :auth_unavailable} = error ->
+        error
     end
   end
+
+  @doc "Returns the first #{@max_users} users."
+  def list_users, do: Repo.all(from u in User, order_by: u.id, limit: @max_users)
+
+  def fetch_user(id) do
+    case Repo.get(User, id) do
+      nil -> {:error, :not_found}
+      user -> {:ok, user}
+    end
+  end
+
+  defp save_copy(%{id: id, name: name}) do
+    case Repo.get(User, id) do
+      %User{name: ^name} ->
+        :ok
+
+      _missing_or_renamed ->
+        Repo.insert!(%User{id: id, name: name},
+          on_conflict: {:replace, [:name, :updated_at]},
+          conflict_target: :id
+        )
+    end
+  end
+
+  defp auth_client, do: Application.fetch_env!(:api, :auth_client)
 end
