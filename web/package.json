@@ -18,11 +18,11 @@
     "@elysiajs/cors": "^1.4.3",
     "@elysiajs/html": "^1.4.2",
     "@elysiajs/openapi": "^1.4.17",
-    "elysia": "^1.4.32"
+    "elysia": "^1.4.34"
   },
   "devDependencies": {
     "@biomejs/biome": "^2.6.11",
-    "@types/bun": "^1.4.5",
+    "@types/bun": "^1.5.0",
     "typescript": "^7.1.2"
   }
 }
