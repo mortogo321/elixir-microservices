@@ -17,6 +17,6 @@ defmodule Auth.Application do
   end
 
   defp grpc_port do
-    Application.get_env(:auth, :grpc)[:port] || 50051
+    Application.fetch_env!(:auth, :grpc)[:port]
   end
 end

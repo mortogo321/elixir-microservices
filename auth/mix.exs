@@ -31,20 +31,22 @@ defmodule Auth.MixProject do
       # gRPC (1.x split: :grpc = client/Stubs, :grpc_server = server).
       # Auth runs the server but the generated auth.pb.ex also defines the
       # client Stub, so both packages are required at compile time.
-      {:grpc, "~> 1.0"},
-      {:grpc_server, "~> 1.0"},
-      {:protobuf, "~> 0.14"},
+      # Only the tests make calls, which takes the gun adapter.
+      {:grpc, "~> 1.1"},
+      {:gun, "~> 2.7", only: :test},
+      {:grpc_server, "~> 1.1"},
+      {:protobuf, "~> 0.17"},
 
       # Database
-      {:ecto_sql, "~> 3.12"},
-      {:postgrex, "~> 0.21"},
+      {:ecto_sql, "~> 3.15"},
+      {:postgrex, "~> 0.23"},
 
       # Auth
-      {:bcrypt_elixir, "~> 3.0"},
+      {:bcrypt_elixir, "~> 4.0"},
       {:jose, "~> 1.11"},
 
       # Message Queue
-      {:amqp, "~> 4.0"},
+      {:amqp, "~> 4.3"},
 
       # Utils
       {:jason, "~> 1.4"},
@@ -57,7 +59,7 @@ defmodule Auth.MixProject do
   defp aliases do
     [
       setup: ["deps.get", "ecto.setup"],
-      "ecto.setup": ["ecto.create", "ecto.migrate"],
+      "ecto.setup": ["ecto.create", "ecto.migrate", "run --no-start priv/repo/seeds.exs"],
       "ecto.reset": ["ecto.drop", "ecto.setup"],
       test: ["ecto.create --quiet", "ecto.migrate --quiet", "test"]
     ]

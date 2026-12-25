@@ -12,6 +12,16 @@ defmodule ApiWeb.Endpoint do
     websocket: true,
     longpoll: false
 
+  if Application.compile_env(:api, :dev_routes) do
+    # For the LiveDashboard
+    socket "/live", Phoenix.LiveView.Socket,
+      websocket: [connect_info: [session: @session_options]]
+  end
+
+  if code_reloading? do
+    plug Phoenix.CodeReloader
+  end
+
   plug Plug.RequestId
   plug Plug.Telemetry, event_prefix: [:phoenix, :endpoint]
 

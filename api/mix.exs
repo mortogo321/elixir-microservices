@@ -10,6 +10,7 @@ defmodule Api.MixProject do
       start_permanent: Mix.env() == :prod,
       aliases: aliases(),
       deps: deps(),
+      listeners: [Phoenix.CodeReloader],
       test_coverage: [tool: ExCoveralls]
     ]
   end
@@ -41,23 +42,25 @@ defmodule Api.MixProject do
       {:shared, path: "../shared"},
       {:phoenix, "~> 1.8"},
       {:phoenix_ecto, "~> 4.7"},
-      {:ecto_sql, "~> 3.12"},
-      {:postgrex, "~> 0.21"},
+      {:ecto_sql, "~> 3.15"},
+      {:postgrex, "~> 0.23"},
       {:phoenix_live_dashboard, "~> 0.9"},
       {:telemetry_metrics, "~> 1.0"},
       {:telemetry_poller, "~> 1.0"},
       {:jason, "~> 1.4"},
-      {:plug_cowboy, "~> 2.7"},
+      {:plug_cowboy, "~> 2.9"},
       {:cors_plug, "~> 3.0"},
-      {:bcrypt_elixir, "~> 3.0"},
-      {:guardian, "~> 2.3"},
-      {:open_api_spex, "~> 3.18"},
-      {:grpc, "~> 1.0"},
-      {:protobuf, "~> 0.14"},
+      {:open_api_spex, "~> 3.22"},
+      {:grpc, "~> 1.1"},
+      # grpc only compiles its default client adapter when gun is a direct dependency
+      {:gun, "~> 2.7"},
+      {:protobuf, "~> 0.17"},
       {:credo, "~> 1.7", only: [:dev, :test], runtime: false},
       {:dialyxir, "~> 1.4", only: [:dev, :test], runtime: false},
       {:excoveralls, "~> 0.18", only: :test},
-      {:mox, "~> 1.0", only: :test}
+      {:mox, "~> 1.0", only: :test},
+      # A fake auth service, to test the client over the network
+      {:grpc_server, "~> 1.1", only: :test}
     ]
   end
 

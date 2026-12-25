@@ -1,43 +1,44 @@
 defmodule ApiWeb.ConnCase do
-  @moduledoc """
-  This module defines the test case to be used by
-  tests that require setting up a connection.
-  """
+  @moduledoc "For tests that make requests. `Api.FakeAuth` knows the users."
 
   use ExUnit.CaseTemplate
 
+  import Phoenix.ConnTest
+  import Plug.Conn
+
+  @endpoint ApiWeb.Endpoint
+
   using do
     quote do
-      import Plug.Conn
-      import Phoenix.ConnTest
       import ApiWeb.ConnCase
-
-      alias ApiWeb.Router.Helpers, as: Routes
+      import Phoenix.ConnTest
+      import Plug.Conn
 
       @endpoint ApiWeb.Endpoint
     end
   end
 
-  setup tags do
-    Api.DataCase.setup_sandbox(tags)
-    {:ok, conn: Phoenix.ConnTest.build_conn()}
+  setup do
+    Api.DataCase.setup_sandbox()
+    Api.FakeAuth.accept_tokens()
+    {:ok, conn: build_conn()}
   end
 
-  def create_user_and_token(attrs \\ %{}) do
-    {:ok, user} =
-      attrs
-      |> Enum.into(%{
-        email: "test#{System.unique_integer()}@example.com",
-        password: "password123",
-        name: "Test User"
-      })
-      |> Api.Accounts.create_user()
+  @doc "Makes the requests as the user with this id."
+  def sign_in(conn, id \\ 1), do: put_req_header(conn, "authorization", "Bearer token-#{id}")
 
-    {:ok, token, _claims} = Api.Guardian.encode_and_sign(user)
-    {user, token}
+  @doc "Checks the response against the OpenAPI documentation of its route."
+  def assert_documented(conn) do
+    %{plug: controller, plug_opts: action} =
+      Phoenix.Router.route_info(ApiWeb.Router, conn.method, conn.request_path, conn.host)
+
+    OpenApiSpex.TestAssertions.assert_operation_response(conn, "#{inspect(controller)}.#{action}")
   end
 
-  def authenticate_conn(conn, token) do
-    Plug.Conn.put_req_header(conn, "authorization", "Bearer #{token}")
+  @doc "Sends `body` as JSON, through the parser of the endpoint."
+  def request_json(conn, method, path, body) do
+    conn
+    |> put_req_header("content-type", "application/json")
+    |> dispatch(@endpoint, method, path, Jason.encode!(body))
   end
 end

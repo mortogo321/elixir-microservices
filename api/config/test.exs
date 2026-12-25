@@ -13,8 +13,8 @@ config :api, ApiWeb.Endpoint,
   secret_key_base: "test_secret_key_base_that_is_at_least_64_characters_long_for_testing",
   server: false
 
+# No auth_grpc_target: the application does not connect to an auth service in the tests
+config :api, auth_client: Api.Grpc.AuthClientMock
+
 config :logger, level: :warning
 config :phoenix, :plug_init_mode, :runtime
-
-# Use mock for auth client in tests
-config :api, :auth_client, Api.Grpc.AuthClientMock

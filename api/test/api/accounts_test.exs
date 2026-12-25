@@ -1,79 +1,68 @@
 defmodule Api.AccountsTest do
   use Api.DataCase
 
-  alias Api.Accounts
+  import Mox
+
+  alias Api.{Accounts, FakeAuth, Repo}
   alias Api.Accounts.User
+  alias Api.Grpc.AuthClientMock
 
-  describe "users" do
-    @valid_attrs %{email: "test@example.com", password: "password123", name: "Test User"}
-    @update_attrs %{name: "Updated Name"}
-    @invalid_attrs %{email: nil, password: nil}
+  setup :verify_on_exit!
 
-    test "list_users/0 returns all users" do
-      {:ok, user} = Accounts.create_user(@valid_attrs)
-      users = Accounts.list_users()
-      assert length(users) == 1
-      assert hd(users).id == user.id
+  defp authenticate(reply) do
+    expect(AuthClientMock, :validate_token, fn "token" -> reply end)
+    Accounts.authenticate("token")
+  end
+
+  defp valid(account), do: {:ok, %Auth.ValidateTokenResponse{valid: true, user: account}}
+
+  describe "authenticate/1" do
+    test "returns the account and keeps a copy of its id and name" do
+      account = FakeAuth.account(7)
+
+      assert authenticate(valid(account)) == {:ok, account}
+      assert [%User{id: 7, name: "User 7"}] = Repo.all(User)
     end
 
-    test "get_user/1 returns the user with given id" do
-      {:ok, user} = Accounts.create_user(@valid_attrs)
-      assert Accounts.get_user(user.id).id == user.id
+    test "writes the copy again only when the name has changed" do
+      account = FakeAuth.account()
+      long_ago = ~U[2026-01-01 00:00:00Z]
+
+      {:ok, _} = authenticate(valid(account))
+      Repo.update_all(User, set: [updated_at: long_ago])
+
+      {:ok, _} = authenticate(valid(account))
+      assert %User{updated_at: ^long_ago} = Repo.get!(User, account.id)
+
+      {:ok, _} = authenticate(valid(%{account | name: "Renamed"}))
+      assert %User{name: "Renamed", updated_at: updated_at} = Repo.get!(User, account.id)
+      assert DateTime.after?(updated_at, long_ago)
     end
 
-    test "get_user_by_email/1 returns the user with given email" do
-      {:ok, user} = Accounts.create_user(@valid_attrs)
-      assert Accounts.get_user_by_email(user.email).id == user.id
+    test "refuses an invalid token" do
+      assert authenticate({:ok, %Auth.ValidateTokenResponse{valid: false}}) ==
+               {:error, :unauthenticated}
+
+      assert Repo.all(User) == []
     end
 
-    test "create_user/1 with valid data creates a user" do
-      assert {:ok, %User{} = user} = Accounts.create_user(@valid_attrs)
-      assert user.email == "test@example.com"
-      assert user.name == "Test User"
-      assert user.password_hash != nil
+    test "does not take an outage for an invalid token" do
+      assert authenticate({:error, :auth_unavailable}) == {:error, :auth_unavailable}
     end
+  end
 
-    test "create_user/1 with invalid data returns error changeset" do
-      assert {:error, %Ecto.Changeset{}} = Accounts.create_user(@invalid_attrs)
-    end
+  test "list_users/0 returns the first 100 users" do
+    now = DateTime.utc_now(:second)
+    users = for id <- 101..1//-1, do: %{id: id, name: "x", inserted_at: now, updated_at: now}
+    Repo.insert_all(User, users)
 
-    test "create_user/1 with duplicate email returns error" do
-      {:ok, _user} = Accounts.create_user(@valid_attrs)
-      assert {:error, changeset} = Accounts.create_user(@valid_attrs)
-      assert "has already been taken" in errors_on(changeset).email
-    end
+    assert Enum.map(Accounts.list_users(), & &1.id) == Enum.to_list(1..100)
+  end
 
-    test "update_user/2 with valid data updates the user" do
-      {:ok, user} = Accounts.create_user(@valid_attrs)
-      assert {:ok, %User{} = user} = Accounts.update_user(user, @update_attrs)
-      assert user.name == "Updated Name"
-    end
+  test "fetch_user/1 finds a user by id" do
+    Repo.insert!(%User{id: 7, name: "Ann"})
 
-    test "delete_user/1 deletes the user" do
-      {:ok, user} = Accounts.create_user(@valid_attrs)
-      assert {:ok, %User{}} = Accounts.delete_user(user)
-      assert Accounts.get_user(user.id) == nil
-    end
-
-    test "authenticate_user/2 with valid credentials returns user" do
-      {:ok, user} = Accounts.create_user(@valid_attrs)
-
-      assert {:ok, authenticated_user} =
-               Accounts.authenticate_user("test@example.com", "password123")
-
-      assert authenticated_user.id == user.id
-    end
-
-    test "authenticate_user/2 with invalid password returns error" do
-      {:ok, _user} = Accounts.create_user(@valid_attrs)
-
-      assert {:error, :invalid_credentials} =
-               Accounts.authenticate_user("test@example.com", "wrongpassword")
-    end
-
-    test "authenticate_user/2 with non-existent email returns error" do
-      assert {:error, :invalid_credentials} =
-               Accounts.authenticate_user("nonexistent@example.com", "password123")
-    end
+    assert {:ok, %User{name: "Ann"}} = Accounts.fetch_user(7)
+    assert Accounts.fetch_user(8) == {:error, :not_found}
   end
 end

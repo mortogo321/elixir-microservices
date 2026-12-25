@@ -1,8 +1,10 @@
 import Config
 
+# Environment variables are read in runtime.exs, so a release picks them up when it boots.
 config :api,
   ecto_repos: [Api.Repo],
-  generators: [timestamp_type: :utc_datetime]
+  generators: [timestamp_type: :utc_datetime],
+  auth_client: Api.Grpc.AuthClient
 
 config :api, ApiWeb.Endpoint,
   url: [host: "localhost"],
@@ -14,14 +16,11 @@ config :api, ApiWeb.Endpoint,
   pubsub_server: Api.PubSub,
   live_view: [signing_salt: "secret_salt"]
 
-config :api, Api.Guardian,
-  issuer: "api",
-  secret_key: "dev_secret_key_change_in_production"
-
-config :logger, :console,
+config :logger, :default_formatter,
   format: "$time $metadata[$level] $message\n",
   metadata: [:request_id]
 
 config :phoenix, :json_library, Jason
+config :phoenix, :filter_parameters, ["password", "token"]
 
 import_config "#{config_env()}.exs"

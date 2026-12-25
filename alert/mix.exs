@@ -7,6 +7,7 @@ defmodule Alert.MixProject do
       version: "0.1.0",
       elixir: "~> 1.18",
       start_permanent: Mix.env() == :prod,
+      elixirc_paths: elixirc_paths(Mix.env()),
       deps: deps(),
       releases: [
         alert: [
@@ -23,13 +24,16 @@ defmodule Alert.MixProject do
     ]
   end
 
+  defp elixirc_paths(:test), do: ["lib", "test/support"]
+  defp elixirc_paths(_env), do: ["lib"]
+
   defp deps do
     [
       {:shared, path: "../shared"},
-      {:amqp, "~> 4.0"},
+      {:amqp, "~> 4.3"},
       {:jason, "~> 1.4"},
-      {:swoosh, "~> 1.28"},
-      {:gen_smtp, "~> 1.2"},
+      {:swoosh, "~> 1.32"},
+      {:gen_smtp, "~> 1.3"},
       {:credo, "~> 1.7", only: [:dev, :test], runtime: false}
     ]
   end

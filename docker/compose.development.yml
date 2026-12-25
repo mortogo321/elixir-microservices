@@ -1,213 +1,138 @@
-# =============================================================================
-# Docker Compose for Development
-# Features: Hot reload, volume mounts, PostgreSQL, all services
-# =============================================================================
+# Development stack. The source is mounted: web and api pick up a change by themselves,
+# auth and alert after `docker compose -f docker/compose.development.yml restart auth alert`.
 
 name: elixir-demo
 
+x-healthcheck: &healthcheck
+  interval: 10s
+  timeout: 5s
+  retries: 5
+  start_period: 60s
+  start_interval: 2s
+
 services:
-  # ---------------------------------------------------------------------------
-  # RabbitMQ Message Broker
-  # ---------------------------------------------------------------------------
-  rabbitmq:
-    image: rabbitmq:4.3.5-management-alpine
-    environment:
-      RABBITMQ_DEFAULT_USER: guest
-      RABBITMQ_DEFAULT_PASS: guest
-    ports:
-      - "5672:5672"   # AMQP
-      - "15672:15672" # Management UI
-    healthcheck:
-      test: ["CMD", "rabbitmq-diagnostics", "check_running"]
-      interval: 10s
-      timeout: 5s
-      retries: 5
-    networks:
-      - elixir-network
-
-  # ---------------------------------------------------------------------------
-  # Mailpit - Email Testing
-  # ---------------------------------------------------------------------------
-  mailpit:
-    image: axllent/mailpit:v1.30
-    ports:
-      - "8025:8025"   # Web UI
-      - "1025:1025"   # SMTP
-    environment:
-      MP_SMTP_AUTH_ACCEPT_ANY: 1
-      MP_SMTP_AUTH_ALLOW_INSECURE: 1
-    networks:
-      - elixir-network
-
-  # ---------------------------------------------------------------------------
-  # PostgreSQL Database
-  # ---------------------------------------------------------------------------
   postgres:
-    image: postgres:17.11-alpine
+    image: postgres:19.0-alpine
     environment:
-      POSTGRES_USER: postgres
       POSTGRES_PASSWORD: postgres
-      POSTGRES_DB: api_dev
-    volumes:
-      - postgres_data:/var/lib/postgresql/data
-      - ./init-db.sql:/docker-entrypoint-initdb.d/init-db.sql:ro
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
+    volumes:
+      # Since version 18 the image keeps its data in a versioned folder below this one
+      - postgres_data:/var/lib/postgresql
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres"]
-      interval: 10s
-      timeout: 5s
-      retries: 5
-    networks:
-      - elixir-network
+      <<: *healthcheck
+      # Over TCP: the socket answers too early, while the first start is still initialising
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres"]
 
-  # ---------------------------------------------------------------------------
-  # Elixir Phoenix API - Development with Hot Reload
-  # ---------------------------------------------------------------------------
-  api:
-    build:
-      context: ..
-      dockerfile: docker/Dockerfile.elixir
-      target: development
-      args:
-        APP_NAME: api
-    env_file: ../api/.env.development
-    environment:
-      MIX_ENV: dev
-      APP_NAME: api
-      POSTGRES_HOST: postgres
-      AUTH_GRPC_HOST: auth
-      AUTH_GRPC_PORT: 50051
-    volumes:
-      - ../shared:/shared:delegated
-      - ../api/lib:/app/lib:delegated
-      - ../api/config:/app/config:delegated
-      - ../api/priv:/app/priv:delegated
-      - ../api/test:/app/test:delegated
-      - ../api/mix.exs:/app/mix.exs:delegated
-      - api_build:/app/_build
-      - api_deps:/app/deps
+  rabbitmq:
+    image: rabbitmq:4.4.2-management-alpine
     ports:
-      - "4000:4000"
-    depends_on:
-      postgres:
-        condition: service_healthy
-      auth:
-        condition: service_started
-    networks:
-      - elixir-network
-    stdin_open: true
-    tty: true
+      - "127.0.0.1:5672:5672"
+      - "127.0.0.1:15672:15672" # management UI, guest / guest
+    healthcheck:
+      <<: *healthcheck
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "check_running"]
+      start_interval: 5s
 
-  # ---------------------------------------------------------------------------
-  # Auth gRPC Service - Development with Hot Reload
-  # ---------------------------------------------------------------------------
+  mailpit:
+    image: axllent/mailpit:v1.35
+    ports:
+      - "127.0.0.1:1025:1025"
+      - "127.0.0.1:8025:8025" # web UI
+
   auth:
     build:
       context: ..
       dockerfile: docker/Dockerfile.elixir
       target: development
-      args:
-        APP_NAME: auth
-    env_file: ../auth/.env.development
+    command: sh -c "mix setup && exec mix run --no-halt"
     environment:
-      MIX_ENV: dev
-      APP_NAME: auth
       POSTGRES_HOST: postgres
       RABBITMQ_HOST: rabbitmq
-    volumes:
-      - ../shared:/shared:delegated
-      - ../auth/lib:/app/lib:delegated
-      - ../auth/config:/app/config:delegated
-      - ../auth/priv:/app/priv:delegated
-      - ../auth/test:/app/test:delegated
-      - ../auth/mix.exs:/app/mix.exs:delegated
-      - auth_build:/app/_build
-      - auth_deps:/app/deps
     ports:
-      - "50051:50051"
+      - "127.0.0.1:50051:50051"
+    volumes:
+      - ../shared:/shared
+      - ../auth:/app
+      - auth_build:/build
+      - auth_deps:/deps
     depends_on:
       postgres:
         condition: service_healthy
       rabbitmq:
         condition: service_healthy
-    networks:
-      - elixir-network
-    stdin_open: true
-    tty: true
+    healthcheck:
+      <<: *healthcheck
+      test: ["CMD", "nc", "-z", "127.0.0.1", "50051"]
+      start_period: 10m # the first start compiles everything
 
-  # ---------------------------------------------------------------------------
-  # Alert Service - Event Consumer
-  # ---------------------------------------------------------------------------
+  api:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.elixir
+      target: development
+    command: sh -c "mix setup && exec mix phx.server"
+    environment:
+      POSTGRES_HOST: postgres
+      AUTH_GRPC_HOST: auth
+    ports:
+      - "4000:4000"
+    volumes:
+      - ../shared:/shared
+      - ../api:/app
+      - api_build:/build
+      - api_deps:/deps
+    depends_on:
+      postgres:
+        condition: service_healthy
+      # The demo messages are written by the demo accounts of auth
+      auth:
+        condition: service_healthy
+    healthcheck:
+      <<: *healthcheck
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:4000/api/health"]
+      start_period: 10m
+
   alert:
     build:
       context: ..
       dockerfile: docker/Dockerfile.elixir
       target: development
-      args:
-        APP_NAME: alert
-    env_file: ../alert/.env.development
+    command: sh -c "mix deps.get && exec mix run --no-halt"
     environment:
-      MIX_ENV: dev
-      APP_NAME: alert
       RABBITMQ_HOST: rabbitmq
       SMTP_HOST: mailpit
-      SMTP_PORT: 1025
     volumes:
-      - ../shared:/shared:delegated
-      - ../alert/lib:/app/lib:delegated
-      - ../alert/config:/app/config:delegated
-      - ../alert/test:/app/test:delegated
-      - ../alert/mix.exs:/app/mix.exs:delegated
-      - alert_build:/app/_build
-      - alert_deps:/app/deps
+      - ../shared:/shared
+      - ../alert:/app
+      - alert_build:/build
+      - alert_deps:/deps
     depends_on:
       rabbitmq:
         condition: service_healthy
-      mailpit:
-        condition: service_started
-    networks:
-      - elixir-network
-    stdin_open: true
-    tty: true
 
-  # ---------------------------------------------------------------------------
-  # Bun Web Service - Development with Hot Reload
-  # ---------------------------------------------------------------------------
   web:
     build:
       context: ../web
-      dockerfile: Dockerfile
       target: development
-    env_file: ../web/.env.development
     environment:
-      NODE_ENV: development
       API_URL: http://api:4000/api
-    volumes:
-      - ../web/src:/app/src:delegated
-      - ../web/package.json:/app/package.json:delegated
-      - ../web/tsconfig.json:/app/tsconfig.json:delegated
-      - ../web/biome.json:/app/biome.json:delegated
-      - web_node_modules:/app/node_modules
     ports:
       - "3000:3000"
-    depends_on:
-      - api
-    networks:
-      - elixir-network
-    stdin_open: true
-    tty: true
+    volumes:
+      - ../web/src:/app/src
+      - ../web/package.json:/app/package.json
+      - ../web/bun.lock:/app/bun.lock
+      - ../web/tsconfig.json:/app/tsconfig.json
+      - web_node_modules:/app/node_modules
 
 volumes:
   postgres_data:
-  api_build:
-  api_deps:
   auth_build:
   auth_deps:
+  api_build:
+  api_deps:
   alert_build:
   alert_deps:
   web_node_modules:
-
-networks:
-  elixir-network:
-    driver: bridge

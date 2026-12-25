@@ -2,157 +2,95 @@ defmodule ApiWeb.AuthController do
   use ApiWeb, :controller
   use OpenApiSpex.ControllerSpecs
 
-  alias ApiWeb.Schemas.{AuthResponse, UserRequest, LoginRequest, RefreshRequest, Error}
+  alias Api.Accounts
 
-  defp auth_client do
-    Application.get_env(:api, :auth_client, Api.Grpc.AuthClient)
-  end
+  alias ApiWeb.Schemas.{
+    Error,
+    LoginRequest,
+    RefreshRequest,
+    RegisterRequest,
+    SessionResponse,
+    ValidateResponse
+  }
 
-  tags(["auth"])
+  action_fallback ApiWeb.FallbackController
+  plug OpenApiSpex.Plug.CastAndValidate, render_error: ApiWeb.Plugs.RenderCastError
 
-  operation(:register,
+  tags ["auth"]
+
+  operation :register,
     summary: "Register a new user",
-    description: "Create a new user account via auth gRPC service",
-    request_body: {"User registration", "application/json", UserRequest},
+    description: "Creates an account in the auth service and signs the user in",
+    request_body: {"User registration", "application/json", RegisterRequest, required: true},
     responses: [
-      created: {"Auth response", "application/json", AuthResponse},
-      unprocessable_entity: {"Validation error", "application/json", Error}
+      created: {"Session", "application/json", SessionResponse},
+      unprocessable_entity: {"Validation error", "application/json", Error},
+      service_unavailable: {"The auth service is down", "application/json", Error}
     ]
-  )
 
-  def register(conn, %{"user" => user_params}) do
-    email = user_params["email"]
-    password = user_params["password"]
-    name = user_params["name"]
+  def register(conn, _params) do
+    %{user: user} = OpenApiSpex.body_params(conn)
 
-    case auth_client().register(email, password, name) do
-      {:ok, %{success: true} = response} ->
-        conn
-        |> put_status(:created)
-        |> json(%{
-          user: format_user(response.user),
-          access_token: response.access_token,
-          refresh_token: response.refresh_token,
-          expires_in: response.expires_in
-        })
-
-      {:ok, %{success: false, message: message}} ->
-        conn
-        |> put_status(:unprocessable_entity)
-        |> json(%{error: message})
-
-      {:error, message} ->
-        conn
-        |> put_status(:unprocessable_entity)
-        |> json(%{error: message})
-    end
+    user.email
+    |> Accounts.register(user.password, user[:name])
+    |> respond(conn, :created, :unprocessable_entity)
   end
 
-  operation(:login,
+  operation :login,
     summary: "Login",
-    description: "Authenticate user via auth gRPC service",
-    request_body: {"Login credentials", "application/json", LoginRequest},
+    request_body: {"Login credentials", "application/json", LoginRequest, required: true},
     responses: [
-      ok: {"Auth response", "application/json", AuthResponse},
-      unauthorized: {"Invalid credentials", "application/json", Error}
+      ok: {"Session", "application/json", SessionResponse},
+      unauthorized: {"Invalid credentials", "application/json", Error},
+      unprocessable_entity: {"Validation error", "application/json", Error},
+      service_unavailable: {"The auth service is down", "application/json", Error}
     ]
-  )
 
-  def login(conn, %{"email" => email, "password" => password}) do
-    case auth_client().login(email, password) do
-      {:ok, %{success: true} = response} ->
-        json(conn, %{
-          user: format_user(response.user),
-          access_token: response.access_token,
-          refresh_token: response.refresh_token,
-          expires_in: response.expires_in
-        })
+  def login(conn, _params) do
+    %{email: email, password: password} = OpenApiSpex.body_params(conn)
 
-      {:ok, %{success: false, message: message}} ->
-        conn
-        |> put_status(:unauthorized)
-        |> json(%{error: message})
-
-      {:error, _message} ->
-        conn
-        |> put_status(:unauthorized)
-        |> json(%{error: "Invalid email or password"})
-    end
+    email
+    |> Accounts.login(password)
+    |> respond(conn, :ok, :unauthorized)
   end
 
-  operation(:refresh,
-    summary: "Refresh token",
-    description: "Refresh access token using refresh token via auth gRPC service",
-    request_body: {"Refresh token", "application/json", RefreshRequest},
+  operation :refresh,
+    summary: "Refresh the session",
+    description: "Exchanges a refresh token for a new pair of tokens",
+    request_body: {"Refresh token", "application/json", RefreshRequest, required: true},
     responses: [
-      ok: {"Auth response", "application/json", AuthResponse},
-      unauthorized: {"Invalid refresh token", "application/json", Error}
+      ok: {"Session", "application/json", SessionResponse},
+      unauthorized: {"Invalid refresh token", "application/json", Error},
+      unprocessable_entity: {"Validation error", "application/json", Error},
+      service_unavailable: {"The auth service is down", "application/json", Error}
     ]
-  )
 
-  def refresh(conn, %{"refresh_token" => refresh_token}) do
-    case auth_client().refresh_token(refresh_token) do
-      {:ok, %{success: true} = response} ->
-        json(conn, %{
-          user: format_user(response.user),
-          access_token: response.access_token,
-          refresh_token: response.refresh_token,
-          expires_in: response.expires_in
-        })
+  def refresh(conn, _params) do
+    %{refresh_token: refresh_token} = OpenApiSpex.body_params(conn)
 
-      {:ok, %{success: false, message: message}} ->
-        conn
-        |> put_status(:unauthorized)
-        |> json(%{error: message})
-
-      {:error, _message} ->
-        conn
-        |> put_status(:unauthorized)
-        |> json(%{error: "Invalid refresh token"})
-    end
+    refresh_token
+    |> Accounts.refresh()
+    |> respond(conn, :ok, :unauthorized)
   end
 
-  operation(:validate,
-    summary: "Validate token",
-    description: "Validate an access token via auth gRPC service",
-    parameters: [
-      authorization: [
-        in: :header,
-        type: :string,
-        description: "Bearer token",
-        required: true
-      ]
-    ],
+  operation :validate,
+    summary: "Validate an access token",
+    security: [%{"bearer" => []}],
     responses: [
-      ok: {"Validation response", "application/json", AuthResponse},
-      unauthorized: {"Invalid token", "application/json", Error}
+      ok: {"The token is valid", "application/json", ValidateResponse},
+      unauthorized: {"Missing or invalid token", "application/json", Error},
+      service_unavailable: {"The auth service is down", "application/json", Error}
     ]
-  )
 
-  def validate(conn, _params) do
-    with ["Bearer " <> token] <- get_req_header(conn, "authorization"),
-         {:ok, %{valid: true, user: user}} <- auth_client().validate_token(token) do
-      json(conn, %{
-        valid: true,
-        user: format_user(user)
-      })
-    else
-      _ ->
-        conn
-        |> put_status(:unauthorized)
-        |> json(%{error: "Invalid or expired token"})
-    end
+  def validate(conn, _params), do: render(conn, :validate, account: conn.assigns.current_user)
+
+  defp respond({:ok, %{success: true} = response}, conn, status, _refused) do
+    conn |> put_status(status) |> render(:session, response: response)
   end
 
-  defp format_user(nil), do: nil
-
-  defp format_user(user) do
-    %{
-      id: user.id,
-      email: user.email,
-      name: user.name,
-      created_at: user.created_at,
-      updated_at: user.updated_at
-    }
+  defp respond({:ok, %{message: message}}, conn, _status, refused) do
+    conn |> put_status(refused) |> json(%{error: message})
   end
+
+  defp respond({:error, _reason} = error, _conn, _status, _refused), do: error
 end

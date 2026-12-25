@@ -1,6 +1,11 @@
 defmodule Auth.Events.Publisher do
   @moduledoc """
-  RabbitMQ publisher for auth events.
+  Publishes auth events to RabbitMQ.
+
+  Delivery is best effort: an event raised while the broker is unreachable is logged
+  and dropped, so that RabbitMQ being down never blocks a registration.
+
+  The state is the open `AMQP.Channel`, or `nil` while disconnected.
   """
 
   use GenServer
@@ -8,13 +13,9 @@ defmodule Auth.Events.Publisher do
 
   @reconnect_interval 5_000
 
-  def start_link(_opts) do
-    GenServer.start_link(__MODULE__, [], name: __MODULE__)
-  end
+  def start_link(_opts), do: GenServer.start_link(__MODULE__, nil, name: __MODULE__)
 
-  @doc """
-  Publish a user signup event.
-  """
+  @doc "Publishes `user.signup`, which makes the alert service send the welcome e-mail."
   def publish_user_signup(user) do
     event = %{
       event: "user.signup",
@@ -24,82 +25,87 @@ defmodule Auth.Events.Publisher do
         name: user.name,
         created_at: user.inserted_at
       },
-      timestamp: DateTime.utc_now() |> DateTime.to_iso8601()
+      timestamp: Shared.DateTime.now_iso8601()
     }
 
     GenServer.cast(__MODULE__, {:publish, "user.signup", event})
   end
 
   @impl true
-  def init(_opts) do
-    send(self(), :connect)
-    {:ok, %{channel: nil, connection: nil}}
+  def init(nil) do
+    Process.flag(:trap_exit, true)
+    {:ok, nil, {:continue, :connect}}
   end
 
   @impl true
-  def handle_info(:connect, state) do
-    case connect() do
-      {:ok, channel, connection} ->
-        Logger.info("Publisher connected to RabbitMQ")
-        Process.monitor(connection.pid)
-        {:noreply, %{state | channel: channel, connection: connection}}
-
-      {:error, reason} ->
-        Logger.error("Publisher failed to connect to RabbitMQ: #{inspect(reason)}")
-        Process.send_after(self(), :connect, @reconnect_interval)
-        {:noreply, state}
-    end
-  end
+  def handle_continue(:connect, nil), do: {:noreply, connect()}
 
   @impl true
-  def handle_info({:DOWN, _, :process, _pid, reason}, state) do
-    Logger.error("RabbitMQ connection lost: #{inspect(reason)}")
-    Process.send_after(self(), :connect, @reconnect_interval)
-    {:noreply, %{state | channel: nil, connection: nil}}
+  def handle_info(:connect, nil), do: {:noreply, connect()}
+
+  # A channel dies with its connection, so watching the channel covers both
+  def handle_info({:DOWN, _ref, :process, pid, reason}, %AMQP.Channel{pid: pid} = channel) do
+    Logger.error("Lost the RabbitMQ channel: #{inspect(reason)}")
+    close(channel.conn)
+    {:noreply, retry_later()}
   end
 
+  def handle_info(_message, channel), do: {:noreply, channel}
+
   @impl true
-  def handle_cast({:publish, _routing_key, _event}, %{channel: nil} = state) do
-    Logger.warning("Cannot publish event, not connected to RabbitMQ")
-    {:noreply, state}
+  def handle_cast({:publish, routing_key, _event}, nil) do
+    Logger.warning("Dropped event #{routing_key}: not connected to RabbitMQ")
+    {:noreply, nil}
   end
 
-  @impl true
-  def handle_cast({:publish, routing_key, event}, state) do
-    exchange = Application.get_env(:auth, :rabbitmq_exchange, "events")
-    payload = Jason.encode!(event)
+  def handle_cast({:publish, routing_key, event}, channel) do
+    options = [persistent: true, content_type: "application/json"]
 
-    case AMQP.Basic.publish(state.channel, exchange, routing_key, payload,
-           persistent: true,
-           content_type: "application/json"
-         ) do
-      :ok ->
-        Logger.info("Published event: #{routing_key}")
-
-      {:error, reason} ->
-        Logger.error("Failed to publish event: #{inspect(reason)}")
+    case AMQP.Basic.publish(channel, exchange(), routing_key, Jason.encode!(event), options) do
+      :ok -> Logger.info("Published event #{routing_key}")
+      {:error, reason} -> Logger.error("Failed to publish #{routing_key}: #{inspect(reason)}")
     end
 
-    {:noreply, state}
+    {:noreply, channel}
   end
+
+  @impl true
+  def terminate(_reason, nil), do: :ok
+  def terminate(_reason, channel), do: close(channel.conn)
 
   defp connect do
-    host = Application.get_env(:auth, :rabbitmq_host, "localhost")
-    user = Application.get_env(:auth, :rabbitmq_user, "guest")
-    pass = Application.get_env(:auth, :rabbitmq_pass, "guest")
-    exchange = Application.get_env(:auth, :rabbitmq_exchange, "events")
-
-    with {:ok, connection} <-
-           AMQP.Connection.open(
-             host: host,
-             username: user,
-             password: pass
-           ),
-         {:ok, channel} <- AMQP.Channel.open(connection) do
-      # Declare exchange
-      :ok = AMQP.Exchange.declare(channel, exchange, :topic, durable: true)
-
-      {:ok, channel, connection}
+    with {:ok, connection} <- AMQP.Connection.open(Application.fetch_env!(:auth, :rabbitmq)),
+         {:ok, channel} <- open_channel(connection) do
+      Process.monitor(channel.pid)
+      Logger.info("Publisher connected to RabbitMQ")
+      channel
+    else
+      {:error, reason} ->
+        Logger.error("Publisher failed to connect to RabbitMQ: #{inspect(reason)}")
+        retry_later()
     end
   end
+
+  defp open_channel(connection) do
+    with {:ok, channel} <- AMQP.Channel.open(connection),
+         :ok <- AMQP.Exchange.declare(channel, exchange(), :topic, durable: true) do
+      {:ok, channel}
+    else
+      {:error, reason} ->
+        close(connection)
+        {:error, reason}
+    end
+  end
+
+  defp retry_later do
+    Process.send_after(self(), :connect, @reconnect_interval)
+    nil
+  end
+
+  defp close(connection) do
+    if Process.alive?(connection.pid), do: AMQP.Connection.close(connection)
+    :ok
+  end
+
+  defp exchange, do: Application.fetch_env!(:auth, :rabbitmq_exchange)
 end

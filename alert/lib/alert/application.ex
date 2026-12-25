@@ -5,9 +5,8 @@ defmodule Alert.Application do
 
   @impl true
   def start(_type, _args) do
-    children = [
-      Alert.Consumer
-    ]
+    children =
+      if Application.get_env(:alert, :start_consumer, true), do: [Alert.Consumer], else: []
 
     opts = [strategy: :one_for_one, name: Alert.Supervisor]
     Supervisor.start_link(children, opts)
